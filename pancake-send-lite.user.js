@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.21-safe-api-liveclip-fast-quota
+// @version      1.93.12.22-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.21-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.22-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -8139,7 +8139,7 @@
     console.log('Gom theo nhóm (bắt cả nghìn key nhỏ cộng lại):');
     console.table(ssbStorageGrouped().map((r) => ({ group: r.group, soKey: r.count, KB: r.kb })));
     console.log('Vẫn đầy? Thủ phạm nằm trong 2 bảng trên (key của Pancake như crm_form_values_*, '
-      + 'dataStickers_*, fbStickerState_* hoặc của userscript khác) — xoá đúng key đó rồi F5. '
+      + 'dataStickers_*, fbStickerState_* hoặc của userscript khác) — xoá đúng key đó là quota trống ngay, không cần tải lại trang. '
       + 'Muốn xem lại bất cứ lúc nào: __botfakeQuotaReport__() (chỉ đọc, không xoá).');
     return { freedKb: Math.max(0, beforeKb - afterKb), topKeys: top, groups: ssbStorageGrouped() };
   };
@@ -8747,8 +8747,10 @@
       try { logLine('✅ Socket đã sync ' + ready + '/' + pages.length + ' page sau ' + waited + 'ms — lô này đi làn Socket trước.'); } catch (e1) { /* ignore */ }
     } else {
       try {
+        /* [v1.93.12.22] Bỏ khuyên "Dừng + F5" (đồng bộ lite1-fixed .18): lô này cứ đi Ext
+         * trước; socket sync xong thì các ca sau tự quay lại làn Socket qua pickChannelOrder. */
         logLine('⏳ Socket CHƯA sync (' + ready + '/' + pages.length + ' page) sau ' + waited + 'ms — lô này sẽ đi Extension trước, '
-          + 'chậm hơn ~4 lần so với Socket. Bấm ⏹ Dừng + F5 rồi chạy lại NGAY sẽ lấy lại được làn Socket.');
+          + 'chậm hơn ~4 lần so với Socket.');
       } catch (e2) { /* ignore */ }
     }
     return { waited, ready, pages: pages.length };

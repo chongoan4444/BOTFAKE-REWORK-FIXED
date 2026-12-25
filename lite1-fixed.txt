@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.17-w200.127-nolock-quota
+// @version      1.93.12.18-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.17-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.18-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -9991,8 +9991,11 @@
       try { logLine('✅ Socket đã sync ' + ready + '/' + pages.length + ' page sau ' + waited + 'ms — lô này đi làn Socket trước.'); } catch (e1) { /* ignore */ }
     } else {
       try {
+        /* [v1.93.12.18] Bỏ khuyên "Dừng + F5" (yêu cầu người dùng không F5): lô này cứ đi
+         * Ext trước; socket sync xong lúc nào thì các ca sau tự quay lại làn Socket qua
+         * pickChannelOrder (sockReady). Không dừng lô, không tải lại trang. */
         logLine('⏳ Socket CHƯA sync (' + ready + '/' + pages.length + ' page) sau ' + waited + 'ms — lô này sẽ đi Extension trước, '
-          + 'chậm hơn ~4 lần so với Socket. Bấm ⏹ Dừng + F5 rồi chạy lại NGAY sẽ lấy lại được làn Socket.');
+          + 'chậm hơn ~4 lần so với Socket.');
       } catch (e2) { /* ignore */ }
     }
     return { waited, ready, pages: pages.length };
@@ -10710,7 +10713,6 @@
   const UNCONFIRMED_LS_KEY = 'botfake_unconfirmed_v1';
   const UNCONFIRMED_MAX_ROWS = 2000;        // trần RAM + bản bền (trước: 20.000 dòng ≈ 1 MB)
   const UNCONFIRMED_TTL_MS = 7 * 86400000;  // sổ cũ hơn 7 ngày tự hết hạn khi nạp/ghi
-  const RELOAD_FLAG_KEY = 'botfake_reload_after_batch';
   const unconfirmedIds = Object.create(null);   // convId → mốc ghi sổ (ms), KHÔNG clear đầu lượt
   /* [đối chiếu lượt này] Sổ này trước đây CHỈ CỘNG THÊM: không đối soát xoá khi tin đã được
    * chứng minh tới nơi, RAM phình vô hạn trong phiên (bản bền cắt 2.000 lúc ghi nhưng RAM
@@ -10784,18 +10786,12 @@
       }, 1000);
     } catch (e) { /* ignore */ }
   }
-  /** Chạy sau khi trang tải lại do lô trước hỏng — chỉ ĐỌC sổ, không tự gửi lại. */
+  /* [v1.93.12.18] Không còn cơ chế reload-flag/F5: cờ không ai ghi từ 1.93.12.9 và nay
+   * bỏ hẳn. Hàm chỉ còn nhiệm vụ ĐỌC sổ chưa-xác-nhận lúc nạp trang (accounting thuần,
+   * không kích hoạt gửi, không gate lô nào). */
   function bootAfterReload() {
-    let flagged = '';
-    try { flagged = sessionStorage.getItem(RELOAD_FLAG_KEY) || ''; } catch (e) { flagged = ''; }
     const n = loadUnconfirmed();
-    if (flagged === '1') {
-      try { sessionStorage.removeItem(RELOAD_FLAG_KEY); } catch (e) { /* ignore */ }
-      try {
-        logLine('🔄 Đã tự tải lại trang sau lô lỗi. Đã nạp lại sổ CHƯA XÁC NHẬN: ' + n + ' chat'
-          + ' — bấm Tải danh sách rồi chạy lại; những chat này KHÔNG được tính là đã gửi.');
-      } catch (e) { /* ignore */ }
-    } else if (n > 0) {
+    if (n > 0) {
       try { logLine('📌 Sổ CHƯA XÁC NHẬN còn ' + n + ' chat từ lượt trước (không tính là đã gửi).'); } catch (e) { /* ignore */ }
     }
   }
@@ -14476,25 +14472,15 @@
           unconfirmed: _uncList.length, extDead: _extDead, gidCacheOnly: _gidCacheOnly,
         });
         summaryCounters.unconfirmed = _uncList.length;
-        logLine('🩺 KIỂM TRA SAU LÔ: ' + (_reasons.length ? 'CÓ VẤN ĐỀ' : 'bình thường')
+        /* [v1.93.12.18] ĐÃ BỎ HẲN cơ chế F5 sau lô (yêu cầu người dùng): không còn
+         * "phải làm mới trang / nên tự F5 trước lô tiếp", không còn RELOAD_FLAG.
+         * 🩺 chỉ là dòng thống kê thuần thông tin; lô tiếp theo chạy thẳng — trạng thái
+         * kênh tự hồi trong phiên qua các đường dò-lại (Ext probe mỗi lô, ACK-dead probe
+         * định kỳ, gid flush pagehide) chứ không cần tải lại trang. */
+        logLine('🩺 KIỂM TRA SAU LÔ: ' + (_reasons.length ? 'có lưu ý: ' + _reasons.join(' · ') : 'bình thường')
           + ' · ACK ok/từ chối ' + _okA + '/' + _rejA
           + ' · CHƯA XÁC NHẬN ' + _uncList.length + '/' + totalAll
           + ' · sổ đã lưu: ' + (_saved >= 0 ? _saved + ' chat' : 'KHÔNG lưu được'));
-        if (_reasons.length) {
-          logLine('⚠ Phải làm mới trang trước khi chạy lô tiếp: ' + _reasons.join(' · ')
-            + ' — các ca CHƯA XÁC NHẬN không được tính là đã gửi.');
-          /* ═══ [v1.93.12.9] ĐÃ BỎ HOÀN TOÀN CƠ CHẾ TỰ TẢI LẠI TRANG ═══
-           * Trước: location.reload() sau 3 s ⇒ mất danh sách đã chọn, mất bảng log vừa in,
-           * và người dùng không kịp đọc lý do. Nay script CHỈ CẢNH BÁO, người dùng tự quyết
-           * định F5 khi nào. Không còn sessionStorage.setItem(RELOAD_FLAG_KEY) nào trong
-           * luồng gửi ⇒ bootAfterReload() chỉ còn đọc sổ CHƯA XÁC NHẬN (không kích hoạt gì). */
-          try { sessionStorage.removeItem(RELOAD_FLAG_KEY); } catch (eRf2) { /* ignore */ }
-          logLine('🛑 Nên tự F5 trước khi chạy lô tiếp — script KHÔNG tự tải lại trang nữa.'
-            + ' Nếu F5 rồi vẫn lỗi: TẢI LẠI / CÀI LẠI extension Pancake'
-            + ' (chrome://extensions → nút Reload trên extension Pancake).');
-        } else {
-          try { sessionStorage.removeItem(RELOAD_FLAG_KEY); } catch (eRf3) { /* ignore */ }
-        }
       } catch (eHg) { /* ignore */ }
       /* [v1.93.12.6] SỔ SÓT — trước bản này KHÔNG có bất kỳ con số nào cho "chat đã chọn mà
        * không có ✅ cũng không có ❌". Mọi ca rơi khỏi đường (trả sớm, dupBlocked, bù thất
