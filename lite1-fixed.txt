@@ -1269,6 +1269,176 @@
     }
   }
 
+  function selectionRowId(row) {
+    return row && row.id != null ? String(row.id) : '';
+  }
+
+  function selectionRowPageId(row) {
+    const explicit = row && row.pageId;
+    if (explicit !== undefined && explicit !== null && String(explicit)) return String(explicit);
+    const rawId = String(row && row.id || '');
+    return rawId.includes('_') ? rawId.split('_')[0] : '';
+  }
+
+  function uniqueSelectionRows(rows) {
+    const out = [], seen = new Set();
+    (Array.isArray(rows) ? rows : []).forEach((row) => {
+      const id = selectionRowId(row);
+      if (!id || seen.has(id)) return;
+      seen.add(id);
+      out.push(row);
+    });
+    return out;
+  }
+
+  function selectionScopePageIds(snapshot) {
+    const pageIds = new Set();
+    const add = (value) => {
+      if (value !== undefined && value !== null && String(value)) pageIds.add(String(value));
+    };
+    // Single-page scope is authoritative. For multi-page scope, use the pages
+    // known to Redux plus the pages already present in the loaded snapshot.
+    if (state.listScope && state.listScope.pageId) {
+      add(state.listScope.pageId);
+      return pageIds;
+    }
+    try {
+      if (typeof getReduxState === 'function') {
+        const pages = getReduxState()?.pages;
+        if (pages?.multiplePageMode && Array.isArray(pages.multiplePageIds)) {
+          pages.multiplePageIds.forEach(add);
+        } else {
+          add(pages?.currentPageId);
+        }
+      }
+    } catch (_) { /* keep the snapshot pages as fallback */ }
+    (snapshot || []).forEach((row) => add(selectionRowPageId(row)));
+    return pageIds;
+  }
+
+  function filterLiveRowsForSelection(rows, snapshot) {
+    const allowedPages = selectionScopePageIds(snapshot);
+    const source = Array.isArray(rows) ? rows : [];
+    if (!allowedPages.size) return { rows: source, ambiguous: false };
+    const snapshotIds = new Set((snapshot || []).map(selectionRowId));
+    const filtered = [];
+    let ambiguous = false;
+    source.forEach((row) => {
+      const id = selectionRowId(row);
+      if (snapshotIds.has(id)) {
+        filtered.push(row); // a row already known to the snapshot
+        return;
+      }
+      const pageId = selectionRowPageId(row);
+      if (!pageId) {
+        // Không được đoán Page, nhưng cũng không được âm thầm bỏ một dòng mới
+        // khỏi danh sách: vị trí của nó trong khoảng chọn sẽ không xác định được.
+        ambiguous = true;
+        return;
+      }
+      if (allowedPages.has(pageId)) filtered.push(row);
+    });
+    return { rows: filtered, ambiguous };
+  }
+
+  /* Merge ordered snapshots without inventing an order.
+   * Each source contributes adjacent ordering constraints. If a live source
+   * contains every snapshot row, its order replaces the snapshot order (the app
+   * may have moved existing chats). Otherwise the snapshot order is retained.
+   * A topological sort then either finds one unambiguous order or reports that
+   * the sources do not provide enough evidence to select a safe range. */
+  function mergeSelectionRowsFromSources(baseRows, sources) {
+    const base = uniqueSelectionRows(baseRows);
+    const live = (Array.isArray(sources) ? sources : [])
+      .map(uniqueSelectionRows)
+      .filter((rows) => rows.length);
+    const baseIds = new Set(base.map(selectionRowId));
+    const rowsById = new Map();
+    base.forEach((row) => rowsById.set(selectionRowId(row), row));
+    live.forEach((rows) => rows.forEach((row) => {
+      const id = selectionRowId(row);
+      rowsById.set(id, { ...(rowsById.get(id) || {}), ...row });
+    }));
+
+    const ids = Array.from(rowsById.keys());
+    if (!ids.length) return { rows: [], added: 0, ambiguous: false };
+    if (!live.length) {
+      return { rows: base, added: 0, ambiguous: false };
+    }
+
+    const liveIdSets = live.map((rows) => new Set(rows.map(selectionRowId)));
+    const hasFullLiveSource = base.length > 0 && liveIdSets.some((liveIds) =>
+      base.every((row) => liveIds.has(selectionRowId(row))));
+    const edges = new Map(), indegree = new Map();
+    ids.forEach((id) => { edges.set(id, new Set()); indegree.set(id, 0); });
+    const addEdge = (from, to) => {
+      if (!from || !to || from === to || edges.get(from).has(to)) return;
+      edges.get(from).add(to);
+      indegree.set(to, indegree.get(to) + 1);
+    };
+    const addChain = (rows) => {
+      for (let i = 1; i < rows.length; i += 1) {
+        addEdge(selectionRowId(rows[i - 1]), selectionRowId(rows[i]));
+      }
+    };
+    if (!hasFullLiveSource) addChain(base);
+    live.forEach(addChain);
+
+    // Kahn's algorithm, with an explicit ambiguity check. In a DAG with more
+    // than one ready node, more than one topological order is possible.
+    const remaining = new Set(ids);
+    const ready = new Set(ids.filter((id) => indegree.get(id) === 0));
+    const order = [];
+    let ambiguous = false;
+    while (remaining.size) {
+      if (!ready.size) { ambiguous = true; break; } // ordering cycle
+      if (ready.size > 1) ambiguous = true;
+      const id = ready.values().next().value;
+      ready.delete(id);
+      remaining.delete(id);
+      order.push(id);
+      edges.get(id).forEach((next) => {
+        indegree.set(next, indegree.get(next) - 1);
+        if (indegree.get(next) === 0 && remaining.has(next)) ready.add(next);
+      });
+    }
+    if (remaining.size) {
+      ambiguous = true;
+      ids.forEach((id) => { if (remaining.has(id)) order.push(id); });
+    }
+    const rows = order.map((id, index) => ({ ...rowsById.get(id), order: index }));
+    return {
+      rows,
+      added: ids.filter((id) => !baseIds.has(id)).length,
+      ambiguous,
+    };
+  }
+
+  // Compatibility helper for callers/tests with one live source.
+  function mergeSelectionRows(baseRows, extraRows) {
+    return mergeSelectionRowsFromSources(baseRows, [extraRows]);
+  }
+
+  function snapshotRowsForSelection() {
+    if (state.allRows && state.listScope && sameNativeListScope(state.listScope)) {
+      return Array.from(state.allRows.values());
+    }
+    if (state.allRows && !state.allRowsPartial && !state.listScope) {
+      return Array.from(state.allRows.values());
+    }
+    return null;
+  }
+
+  // Read Redux and the virtualized DOM once. They remain separate sources so
+  // their ordering constraints can be checked together by the merge above.
+  function readLiveRowsForSelection() {
+    const visRaw = visibleRows();
+    return {
+      reduxRows: getReduxConversationListRows(visRaw),
+      domRows: visRaw.map(enrichRowWithRedux),
+    };
+  }
+
   // Nguồn dòng để khớp: ưu tiên kết quả quét toàn bộ (state.allRows), tiếp theo là danh sách trong Redux, cuối cùng là DOM
   function sourceRows() {
     if (state.allRows && state.listScope && sameNativeListScope(state.listScope)) return Array.from(state.allRows.values());
@@ -1284,6 +1454,32 @@
       if (allArr.length >= reduxRows.length && allArr.length >= visRows.length) return allArr;
     }
     return reduxRows.length >= visRows.length ? reduxRows : visRows;
+  }
+
+  // Selection ranges use both the loaded snapshot and the current Redux/DOM.
+  // No API request is made here; ambiguous ordering is blocked by the caller.
+  function selectionRowsWithLive() {
+    const snapshot = snapshotRowsForSelection();
+    // A virtualized DOM is only a window, not a complete fallback list. Range
+    // selection must stay anchored to a non-empty loaded snapshot.
+    if (!snapshot || !snapshot.length) return { rows: [], added: 0, ambiguous: false };
+    let live = { reduxRows: [], domRows: [] };
+    try { live = readLiveRowsForSelection(); } catch (_) { /* use the snapshot fallback */ }
+    const redux = filterLiveRowsForSelection(live.reduxRows, snapshot);
+    const dom = filterLiveRowsForSelection(live.domRows, snapshot);
+    const sources = [redux.rows, dom.rows].filter((rows) => rows.length);
+    const snapshotOrder = snapshot.map(selectionRowId);
+    const unchangedLive = !redux.ambiguous && !dom.ambiguous && sources.length > 0
+      && sources.every((rows) => rows.length === snapshotOrder.length
+        && rows.every((row, index) => selectionRowId(row) === snapshotOrder[index]));
+    // Chỉ bỏ qua topological sort khi mọi nguồn live trùng khớp hoàn toàn với snapshot.
+    if (unchangedLive) return { rows: snapshot, added: 0, ambiguous: false };
+    const merged = mergeSelectionRowsFromSources(snapshot, sources);
+    return {
+      rows: merged.rows,
+      added: merged.added,
+      ambiguous: merged.ambiguous || redux.ambiguous || dom.ambiguous,
+    };
   }
 
   function markOf(r) {
@@ -1347,45 +1543,30 @@
       // còn nếu giữ Alt nhấp tiếp đoạn thứ 2 thì tự nối thành chuỗi từ đầu → cuối).
       push(state.rangeStart);
     } else if (state.mode === 'range' && state.rangeStart && state.rangeEnd) {
-      const aId = state.rangeStart.id, bId = state.rangeEnd.id;
-      let rows = null, idxOf = null;
-      if (state.allRows && state.listScope && sameNativeListScope(state.listScope) && state.allRows.has(aId) && state.allRows.has(bId)) {
-        rows = Array.from(state.allRows.values());
-        idxOf = (id) => state.allRows.get(id).order;
-      } else {
-        const reduxRows = getReduxConversationListRows();
-        const rIdx = new Map(reduxRows.map((r, i) => [r.id, i]));
-        if (rIdx.has(aId) && rIdx.has(bId)) {
-          rows = reduxRows;
-          idxOf = (id) => (rIdx.has(id) ? rIdx.get(id) : -1);
-        } else {
-          // virtual list render 1 dải liền nhau → 2 đầu còn thấy ⇒ các dòng ở giữa cũng thấy
-          rows = visibleRows().map(enrichRowWithRedux);
-          const idx = new Map(rows.map((r, i) => [r.id, i]));
-          idxOf = (id) => (idx.has(id) ? idx.get(id) : -1);
+      const aId = String(state.rangeStart.id), bId = String(state.rangeEnd.id);
+      let rows = opts && Array.isArray(opts.rows) ? opts.rows : null;
+      let mergeAmbiguous = false;
+      if (!rows) {
+        const selection = selectionRowsWithLive();
+        rows = selection.rows;
+        mergeAmbiguous = selection.ambiguous;
+        if (mergeAmbiguous && !(opts && opts.silentMissingLog)) {
+          logLine('⚠ Dữ liệu Redux/DOM không xác định được vị trí trong danh sách — bấm ⚡ Tải danh sách để làm mới trước khi chọn khoảng.');
         }
       }
-      const ia = idxOf(aId), ib = idxOf(bId);
-      if (ia < 0 || ib < 0) {
+      const rowIndex = new Map(rows.map((r, i) => [selectionRowId(r), i]));
+      const ia = rowIndex.has(aId) ? rowIndex.get(aId) : -1;
+      const ib = rowIndex.has(bId) ? rowIndex.get(bId) : -1;
+      if (mergeAmbiguous) {
+        // Không chọn một dải khi nguồn live không đủ bằng chứng về thứ tự.
+      } else if (ia < 0 || ib < 0) {
         if (!(opts && opts.silentMissingLog)) {
           logLine('⚠ Không tìm thấy 1 trong 2 đầu chuỗi — bấm ⚡ Tải danh sách nếu cần.');
         }
       } else {
-        /* [v1.92.43e] Chuỗi hàng nghìn dòng: TRƯỚC ĐÂY mỗi dòng lại gọi idxOf(r.id) ⇒ mỗi lần đổi
-         * lựa chọn là một lượt quét toàn bộ + Map/tìm kiếm. Nay chỉ cắt đúng khoảng [lo..hi].
-         * Kiểm 2 đầu trước cho chắc: nếu chỉ số không trỏ đúng dòng thì quay lại đường cũ
-         * (không bao giờ cắt sai chuỗi). */
+        // rows đã được hợp nhất theo thứ tự trên→dưới; chỉ cắt đúng [lo..hi].
         const lo = Math.min(ia, ib), hi = Math.max(ia, ib);
-        const fastOk = rows[ia] && rows[ib]
-          && String(rows[ia].id) === String(aId) && String(rows[ib].id) === String(bId);
-        if (fastOk) {
-          for (let i = lo; i <= hi && i < rows.length; i++) push(rows[i]);
-        } else {
-          rows.forEach((r) => {
-            const i = idxOf(r.id);
-            if (i >= lo && i <= hi) push(r); // rows đang theo thứ tự trên→dưới
-          });
-        }
+        for (let i = lo; i <= hi; i += 1) push(rows[i]);
       }
     }
     state.matches = list;
@@ -1447,19 +1628,32 @@
       snippetRaw: endInfo.snippetRaw || richEnd.snippetRaw,
       time: endInfo.time || richEnd.time,
     };
-    // Chỉ dùng snapshot đúng bộ lọc. Không tự tải hoặc chọn một dải thiếu dữ liệu.
-    if (!normalizeListForReuse(true) || !state.allRows.has(start.id) || !state.allRows.has(endInfo.id)) {
+    // Snapshot vẫn là khung chính, nhưng bổ sung chat mới từ Redux/DOM khi chọn khoảng.
+    // Không tự gọi API; nếu thứ tự mới không xác định được thì chặn thay vì chọn thiếu/sai.
+    const reusable = normalizeListForReuse(true);
+    const selection = reusable ? selectionRowsWithLive() : { rows: [], added: 0, ambiguous: false };
+    const rows = selection.rows;
+    const startInRows = rows.some((r) => selectionRowId(r) === String(start.id));
+    const endInRows = rows.some((r) => selectionRowId(r) === String(endInfo.id));
+    if (!reusable || !startInRows || !endInRows || selection.ambiguous) {
       state.matches = [];
       highlightRows();
-      logLine(state.scanning
-        ? '⏳ Danh sách đang tải — giữ hai đầu chuỗi, không khởi động lại lượt tải.'
-        : '⚠ Chưa có đủ hai đầu chuỗi trong danh sách đúng bộ lọc — bấm ⚡ Tải danh sách nếu cần. Không tự tải lại.');
+      let message;
+      if (reusable && selection.ambiguous) {
+        message = '⚠ Dữ liệu Redux/DOM không xác định được vị trí trong danh sách — bấm ⚡ Tải danh sách để làm mới trước khi chọn khoảng.';
+      } else {
+        message = state.scanning
+          ? '⏳ Danh sách đang tải — giữ hai đầu chuỗi, không khởi động lại lượt tải.'
+          : '⚠ Chưa có đủ hai đầu chuỗi trong danh sách đúng bộ lọc — bấm ⚡ Tải danh sách nếu cần. Không tự tải lại.';
+      }
+      logLine(message);
       render();
       return;
     }
-    computeMatches({ silentMissingLog: true });
-    logLine('🔗 Dùng danh sách đã tải (' + state.allRows.size + ' chat, ' + listAgeText()
-      + ' trước) — KHÔNG gọi lại API danh sách.');
+    computeMatches({ silentMissingLog: true, rows });
+    logLine('🔗 Dùng danh sách đã tải (' + rows.length + ' chat, ' + listAgeText()
+      + ' trước)' + (selection.added ? ' · đã hợp nhất ' + selection.added + ' chat mới từ Redux/DOM' : '')
+      + ' — KHÔNG gọi lại API danh sách.');
     const chainAlive = state.mode === 'range' && state.rangeStart
       && String(state.rangeStart.id) === String(start.id);
     const hasStart = state.matches.some((m) => m.id === start.id);
@@ -15113,8 +15307,13 @@
           logLine('⚠ Chưa tải đủ đúng bộ lọc — bấm ⚡ Tải danh sách nếu cần. Không tự tải.');
           return;
         }
-        const rows = sourceRows();
-        const idx = rows.findIndex((r) => r.id === info.id);
+        const selection = selectionRowsWithLive();
+        if (selection.ambiguous) {
+          logLine('⚠ Dữ liệu Redux/DOM không xác định được vị trí trong danh sách — bấm ⚡ Tải danh sách để làm mới trước khi chọn khoảng.');
+          return;
+        }
+        const rows = selection.rows;
+        const idx = rows.findIndex((r) => selectionRowId(r) === String(info.id));
         if (idx < 0) {
           logLine('⚠ Không tìm thấy chat đang chọn trong danh sách — bấm "⚡ Tải danh sách" rồi làm lại');
           return;
@@ -15130,9 +15329,10 @@
           id: last.id, name: last.name, snippet: last.snippet,
           snippetRaw: last.snippetRaw, time: last.time,
         };
-        computeMatches();
+        computeMatches({ rows });
         logLine('⬇ CHỌN TỪ ĐÂY XUỐNG CUỐI: ' + (info.name || info.id) + ' → cuối danh sách — '
-          + state.matches.length + ' chat trong lựa chọn');
+          + state.matches.length + ' chat trong lựa chọn'
+          + (selection.added ? ' · đã hợp nhất ' + selection.added + ' chat mới' : ''));
         schedulePreloadSelectedChats(true);
       } finally {
         if (btn) btn.disabled = false;
@@ -16333,8 +16533,13 @@
           logLine('⚠ Chưa tải đủ đúng bộ lọc — bấm ⚡ Tải danh sách nếu cần. Không tự tải.');
           render(); return;
         }
-        const rows = sourceRows();
-        if (!state.allRows.has(info.id)) {
+        const selection = selectionRowsWithLive();
+        if (selection.ambiguous) {
+          logLine('⚠ Dữ liệu Redux/DOM không xác định được vị trí trong danh sách — bấm ⚡ Tải danh sách để làm mới trước khi chọn khoảng.');
+          render(); return;
+        }
+        const rows = selection.rows;
+        if (!rows.some((r) => selectionRowId(r) === String(info.id))) {
           logLine('⚠ Không tìm thấy chat đã chọn trong danh sách — bấm ⚡ Tải danh sách nếu cần.');
           render(); return;
         }
@@ -16348,12 +16553,13 @@
             id: lastRow.id, name: lastRow.name, snippet: lastRow.snippet,
             snippetRaw: lastRow.snippetRaw, time: lastRow.time,
           };
-          computeMatches();
-          logLine('🅰⬇ Chọn từ ' + (info.name || info.id) + ' xuống hết cuối danh sách — ' + state.matches.length + ' chat');
+          computeMatches({ rows });
+          logLine('🅰⬇ Chọn từ ' + (info.name || info.id) + ' xuống hết cuối danh sách — ' + state.matches.length + ' chat'
+            + (selection.added ? ' · đã hợp nhất ' + selection.added + ' chat mới' : ''));
           schedulePreloadSelectedChats(true);
         } else {
           state.rangeEnd = null;
-          computeMatches();
+          computeMatches({ rows });
         }
         render();
       })().catch((err) => logLine('⚠ Lỗi khi chọn xuống cuối: ' + err));
