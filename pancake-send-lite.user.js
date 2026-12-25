@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.22-safe-api-liveclip-fast-quota
+// @version      1.93.12.23-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.22-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.23-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -836,21 +836,23 @@
     } else if (state.mode === 'range' && state.rangeStart && state.rangeEnd) {
       const aId = state.rangeStart.id, bId = state.rangeEnd.id;
       let rows = null, idxOf = null;
-      if (state.allRows && state.allRows.has(aId) && state.allRows.has(bId)) {
+      /* [v1.93.12.23] ƯU TIÊN THỨ TỰ SỐNG (Redux store) hơn thứ tự lúc quét (allRows.order)
+       * — đồng bộ lite1-fixed .19. allRows.order đóng băng tại thời điểm tải; tin mới đến
+       * đẩy dòng lên trên ⇒ cắt chuỗi theo thứ tự cũ bỏ sót đúng dòng vừa bị đẩy lên sát
+       * điểm cuối. Chỉ khi đầu chuỗi không có trong thứ tự sống mới dùng tới allRows. */
+      const reduxRowsLive = getReduxConversationListRows();
+      const rIdxLive = new Map(reduxRowsLive.map((r, i) => [r.id, i]));
+      if (rIdxLive.has(aId) && rIdxLive.has(bId)) {
+        rows = reduxRowsLive;
+        idxOf = (id) => (rIdxLive.has(id) ? rIdxLive.get(id) : -1);
+      } else if (state.allRows && state.allRows.has(aId) && state.allRows.has(bId)) {
         rows = Array.from(state.allRows.values());
         idxOf = (id) => state.allRows.get(id).order;
       } else {
-        const reduxRows = getReduxConversationListRows();
-        const rIdx = new Map(reduxRows.map((r, i) => [r.id, i]));
-        if (rIdx.has(aId) && rIdx.has(bId)) {
-          rows = reduxRows;
-          idxOf = (id) => (rIdx.has(id) ? rIdx.get(id) : -1);
-        } else {
-          // virtual list render 1 dải liền nhau → 2 đầu còn thấy ⇒ các dòng ở giữa cũng thấy
-          rows = visibleRows().map(enrichRowWithRedux);
-          const idx = new Map(rows.map((r, i) => [r.id, i]));
-          idxOf = (id) => (idx.has(id) ? idx.get(id) : -1);
-        }
+        // virtual list render 1 dải liền nhau → 2 đầu còn thấy ⇒ các dòng ở giữa cũng thấy
+        rows = visibleRows().map(enrichRowWithRedux);
+        const idx = new Map(rows.map((r, i) => [r.id, i]));
+        idxOf = (id) => (idx.has(id) ? idx.get(id) : -1);
       }
       const ia = idxOf(aId), ib = idxOf(bId);
       if (ia < 0 || ib < 0) {
@@ -863,8 +865,15 @@
          * Kiểm 2 đầu trước cho chắc: nếu chỉ số không trỏ đúng dòng thì quay lại đường cũ
          * (không bao giờ cắt sai chuỗi). */
         const lo = Math.min(ia, ib), hi = Math.max(ia, ib);
-        const fastOk = rows[ia] && rows[ib]
+        let fastOk = rows[ia] && rows[ib]
           && String(rows[ia].id) === String(aId) && String(rows[ib].id) === String(bId);
+        // [v1.93.12.23] Chỉ số mảng phải khớp idxOf cho MỌI dòng trong khoảng, không chỉ
+        // hai đầu — lệch một dòng thì rơi về đường lọc theo idxOf (không cắt sót).
+        if (fastOk) {
+          for (let i2 = lo; i2 <= hi && i2 < rows.length; i2++) {
+            if (idxOf(rows[i2].id) !== i2) { fastOk = false; break; }
+          }
+        }
         if (fastOk) {
           for (let i = lo; i <= hi && i < rows.length; i++) push(rows[i]);
         } else {
