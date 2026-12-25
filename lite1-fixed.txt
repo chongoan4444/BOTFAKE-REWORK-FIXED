@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.11-w200.127-nolock
+// @version      1.93.12.13-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.11-W200.127-NOLOCK'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.13-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -3442,11 +3442,8 @@
       if (!full) return false;
       const st = window.__pancakeReduxStore__ && window.__pancakeReduxStore__.getState();
       if (!st) return false;
-      const idle = full.last_customer_interactive_at || full.lastAt || '';
-      if (idle) {
-        const t = Date.parse(/[zZ+]|\+\d{2}:?\d{2}$/.test(idle) ? idle : idle + 'Z');
-        if (!isNaN(t) && (Date.now() - t) < 86400000) return false; // mới tương tác <1 ngày
-      }
+      // [đối chiếu lượt này] hW() của app không có điều kiện "mới tương tác <1 ngày thì bỏ cờ" —
+      // đã bỏ đoạn tự thêm đó ở đây lẫn bản .user.js để khớp app 1-1.
       const pages = st.pages || {};
       const map = pages.activatedMap || {};
       const arr = pages.activated || [];
@@ -3542,16 +3539,20 @@
     return target;
   }
 
-  // Body đúng CommentSender.executeByApi (user_selected_reply_to: app bỏ qua khi không chọn sẵn)
+  // Body đúng CommentSender.executeByApi + HAR: luôn có
+  // user_selected_reply_to (null khi không chọn sẵn) và send_by_platform:'web';
+  // message chỉ gắn khi text != null.
   function buildCommentBody(action, target, post, text, photo) {
     const body = { action };
     if (action === 'reply_comment') {
       body.message_id = target.id;
       body.parent_id = target.parent_id;
+      body.user_selected_reply_to = null;
     }
     if (post && post.id) body.post_id = post.id;
-    body.message = text == null ? '' : text;
+    if (text != null) body.message = text;
     if (photo && photo.url) body.content_url = photo.url;
+    body.send_by_platform = 'web';
     return body;
   }
 
@@ -3793,7 +3794,7 @@
     const fd = new FormData();
     fd.append('action', 'reply_inbox');
     if (ctx7) fd.append('is_record_ctx_7_days', 'true'); // [v1.92.5] chỉ khi dr() đúng — xem chú thích nhánh JSON
-    fd.append('message', text);
+    fd.append('message', text == null ? '' : text); // null append thẳng sẽ thành chuỗi "null"
     const p0 = items[0] || photo;
     const fbId0 = (p0 && p0.fbId) || (photo && photo.fbId) || (photo && Array.isArray(photo.fbIds) && photo.fbIds[0]) || '';
     if (p0 && fbId0) {
@@ -3801,7 +3802,7 @@
       // content_id → attachment_id → content_url → width → height
       if (p0.id) fd.append('content_id', p0.id);
       fd.append('attachment_id', fbId0);
-      fd.append('content_url', p0.url);
+      if (p0.url) fd.append('content_url', p0.url); // thiếu url mà append sẽ gửi chuỗi "undefined"
       if (p0.w) fd.append('width', String(p0.w));
       if (p0.h) fd.append('height', String(p0.h));
     }
@@ -5192,7 +5193,9 @@
         task_id: ++sock.taskId,
       });
     }
+    let pushedTextTask = false;
     if (hasText || !hasPhoto) {
+      pushedTextTask = true;
       tasks.push({
         failure_count: null,
         label: '46',
@@ -5209,7 +5212,8 @@
         task_id: ++sock.taskId,
       });
     }
-    tasks.push({
+    // [đối chiếu lượt này] App chỉ gắn label "21" trong nhánh có text (sendMessage).
+    if (pushedTextTask) tasks.push({
       failure_count: null,
       label: '21',
       payload: JSON.stringify({ last_read_watermark_ts: Date.now(), sync_group: 205, thread_id: gid }),
@@ -9147,7 +9151,19 @@
   function flushPersistentGids() {
     gidSaveTimer = null;
     gidFlushIdleHandle = null;
-    try { localStorage.setItem(GID_LS_KEY, JSON.stringify(persistentGidMap)); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(GID_LS_KEY, JSON.stringify(persistentGidMap)); } catch (e) {
+      // [quota-guard] Quota đầy: gid là cache tự dò lại được — cắt nửa cũ nhất rồi ghi lại
+      // bản nhỏ, thay vì nuốt lỗi và giữ nguyên cục quá khổ (làm Pancake nổ ở các key khác).
+      try {
+        const keys = Object.keys(persistentGidMap);
+        const keep = Math.floor(keys.length / 2);
+        if (keep < 500) return;
+        const trimmed = {};
+        keys.slice(keys.length - keep).forEach((k) => { trimmed[k] = persistentGidMap[k]; });
+        localStorage.setItem(GID_LS_KEY, JSON.stringify(trimmed));
+        keys.slice(0, keys.length - keep).forEach((k) => { delete persistentGidMap[k]; });
+      } catch (e2) { /* ignore */ }
+    }
   }
   /* ═══ [v1.92.66] CHIA SẺ CACHE global_id GIỮA CÁC TAB — TRƯỚC ĐÂY MỖI TAB TỰ DÒ LẠI ═══
    * Người dùng chạy 2–3 page trên 2–3 tab cùng lúc. `ssb_global_id_cache_v1` là
@@ -10455,7 +10471,11 @@
       Object.keys(map || {}).forEach(function (id) {
         rows.push({ id: id, pageId: (pageOf && pageOf[id]) || String(id).split('_')[0] || '' });
       });
-      localStorage.setItem(UNCONFIRMED_LS_KEY, JSON.stringify({ at: Date.now(), count: rows.length, rows: rows.slice(0, 20000) }));
+      // [quota-guard] Trần cũ 20.000 dòng ≈ 1 MB — một mình nó ăn ~1/5 quota localStorage
+      // của origin và là một trong các key làm Pancake nổ QuotaExceededError ở
+      // saveSearchProduct ('search-term-product'). Sổ này chỉ để accounting/báo cáo,
+      // không chặn gửi, nên giữ 2.000 dòng mới nhất còn đủ dùng (~100 KB).
+      localStorage.setItem(UNCONFIRMED_LS_KEY, JSON.stringify({ at: Date.now(), count: rows.length, rows: rows.slice(-2000) }));
       return rows.length;
     } catch (e) { return -1; }
   }

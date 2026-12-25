@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.16-safe-api-liveclip-fast
+// @version      1.93.12.20-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.16-SAFE-API-LIVECLIP-FAST'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.20-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -2719,7 +2719,10 @@
 
   // Cờ is_record_ctx_7_days — đúng điều kiện hàm dr() trong _app (gửi ngoài cửa sổ 24h
   // cho khách từ quảng cáo trong 7 ngày, page phải bật platform_extra_info.ctx_7_days_enabled):
-  //  1) nền tảng fb/ig/wa + khách ≥1 ngày không tương tác (hoặc không rõ thời điểm)
+  //  1) nền tảng fb/ig/wa — [đối chiếu lượt này] hW() của app KHÔNG có điều kiện
+  //     "khách mới tương tác <1 ngày thì bỏ cờ" như bản cũ tự thêm: selector p() trong
+  //     _app chỉ xét platform + ctx_7_days_enabled + ad_clicks ≤7 ngày. Bỏ điều kiện thừa
+  //     đó để khớp app 1-1 (chat <24h có ad-click mới vẫn gắn cờ như app).
   //  2) page bật ctx_7_days_enabled
   //  3) khách có ad_clicks (click quảng cáo) mới nhất ≤7 ngày
   // KHÔNG ngoại lệ: thiếu dữ liệu ad_clicks → không bật cờ (không bịa thêm — app cũng vậy).
@@ -2729,11 +2732,6 @@
       if (!full) return false;
       const st = window.__pancakeReduxStore__ && window.__pancakeReduxStore__.getState();
       if (!st) return false;
-      const idle = full.last_customer_interactive_at || full.lastAt || '';
-      if (idle) {
-        const t = Date.parse(/[zZ+]|\+\d{2}:?\d{2}$/.test(idle) ? idle : idle + 'Z');
-        if (!isNaN(t) && (Date.now() - t) < 86400000) return false; // mới tương tác <1 ngày
-      }
       const pages = st.pages || {};
       const map = pages.activatedMap || {};
       const arr = pages.activated || [];
@@ -2829,16 +2827,23 @@
     return target;
   }
 
-  // Body đúng CommentSender.executeByApi (user_selected_reply_to: app bỏ qua khi không chọn sẵn)
+  // Body đúng CommentSender.executeByApi trong _app: {action, message_id, parent_id,
+  //   user_selected_reply_to, post_id, message?, content_url?, ...extraBody(send_by_platform)}
+  // [đối chiếu lượt này] Bản cũ thiếu user_selected_reply_to + send_by_platform với lý do
+  // "app bỏ qua khi không chọn sẵn" — SAI: bundle luôn gắn user_selected_reply_to:d
+  // (null khi không chọn) và 2/2 mẫu reply_comment trong HAR đều có cả hai field
+  // (send_by_platform đến qua extraBody). Gửi thiếu field không khớp request của app.
   function buildCommentBody(action, target, post, text, photo) {
     const body = { action };
     if (action === 'reply_comment') {
       body.message_id = target.id;
       body.parent_id = target.parent_id;
+      body.user_selected_reply_to = null;
     }
     if (post && post.id) body.post_id = post.id;
-    body.message = text == null ? '' : text;
+    if (text != null) body.message = text; // app: null!=r.text mới gắn message
     if (photo && photo.url) body.content_url = photo.url;
+    body.send_by_platform = 'web';
     return body;
   }
 
@@ -3090,7 +3095,9 @@
     const fd = new FormData();
     fd.append('action', 'reply_inbox');
     if (ctx7) fd.append('is_record_ctx_7_days', 'true'); // [v1.92.5] chỉ khi dr() đúng — xem chú thích nhánh JSON
-    fd.append('message', text);
+    // text null/undefined mà append thẳng sẽ thành chuỗi "null"/"undefined" trên wire —
+    // app bỏ field message khi text null; nhánh multipart của app vẫn có field rỗng.
+    fd.append('message', text == null ? '' : text);
     const p0 = items[0] || photo;
     const fbId0 = (p0 && p0.fbId) || (photo && photo.fbId) || (photo && Array.isArray(photo.fbIds) && photo.fbIds[0]) || '';
     if (p0 && fbId0) {
@@ -3098,7 +3105,7 @@
       // content_id → attachment_id → content_url → width → height
       if (p0.id) fd.append('content_id', p0.id);
       fd.append('attachment_id', fbId0);
-      fd.append('content_url', p0.url);
+      if (p0.url) fd.append('content_url', p0.url); // thiếu url mà append sẽ gửi chuỗi "undefined"
       if (p0.w) fd.append('width', String(p0.w));
       if (p0.h) fd.append('height', String(p0.h));
     }
@@ -4427,7 +4434,9 @@
         task_id: ++sock.taskId,
       });
     }
+    let pushedTextTask = false;
     if (hasText || !hasPhoto) {
+      pushedTextTask = true;
       tasks.push({
         failure_count: null,
         label: '46',
@@ -4444,7 +4453,10 @@
         task_id: ++sock.taskId,
       });
     }
-    tasks.push({
+    // [đối chiếu lượt này] App chỉ gắn task label "21" (read watermark) TRONG nhánh có text
+    // (sendMessage: label21 nằm trong mảng concat cùng task chữ). Bản cũ đẩy 21 vô điều kiện
+    // ⇒ ca chỉ-gửi-ảnh thừa 1 task mà app không gửi. Vô hại với FB nhưng lệch request thật.
+    if (pushedTextTask) tasks.push({
       failure_count: null,
       label: '21',
       payload: JSON.stringify({ last_read_watermark_ts: Date.now(), sync_group: 205, thread_id: gid }),
@@ -7872,8 +7884,256 @@
   function flushPersistentGids() {
     gidSaveTimer = null;
     gidFlushIdleHandle = null;
-    try { localStorage.setItem(GID_LS_KEY, JSON.stringify(persistentGidMap)); } catch (e) { /* ignore */ }
+    try { localStorage.setItem(GID_LS_KEY, JSON.stringify(persistentGidMap)); } catch (e) {
+      /* [v1.93.12.17] QUOTA ĐẦY — đừng nuốt lỗi rồi giữ nguyên cục quá khổ.
+       * localStorage dùng CHUNG cho cả origin pancake.vn (~5 MB): site lẫn mọi userscript
+       * (@grant none, cùng page world). Map gid không giới hạn số khoá (đo ở trên: 60.000 khoá)
+       * có thể phình thành vài MB; khi quota đầy, bản cũ "ignore" khiến mọi lần ghi sau đều
+       * fail âm thầm — và tệ hơn, nó chừa lại một value đã gần chạm trần để code Pancake ghi
+       * tiếp (vd saveSearchProduct → setItem('search-term-product')) sẽ nổ
+       * QuotaExceededError không bắt được, làm chết cả handler tìm sản phẩm phía sau.
+       * Gid chỉ là CACHE (dò lại được qua WS/server/IndexedDB fb_meta_data): khi ghi thất bại,
+       * cắt bỏ nửa cũ nhất khỏi RAM lẫn bản lưu rồi ghi lại bản nhỏ hơn. RAM cache
+       * (__tempGlobalIdCache__) giữ nguyên các gid vừa cắt khỏi bản bền — lookup trong phiên
+       * không bị ảnh hưởng, chỉ là sau F5 phải dò lại một phần. Lỗi khác (map quá nhỏ mà vẫn
+       * fail ⇒ quota đầy vì key KHÁC) thì bỏ qua như cũ, không xoá cache oan. */
+      try {
+        const keep = Math.floor(Object.keys(persistentGidMap).length / 2);
+        if (keep >= 500) trimPersistentGidMap(keep);
+      } catch (e2) { /* ignore — quota đầy do key khác, việc dọn là ở các key đó */ }
+    }
   }
+  /* ═══ [v1.93.12.18] JANITOR QUOTA — localStorage đầy làm chết ô tìm sản phẩm của Pancake ═══
+   * Triệu chứng người dùng gặp: console đỏ `Uncaught QuotaExceededError ... 'search-term-product'`
+   * ở chunk 4041 của Pancake (`saveSearchProduct` → `localStorage.setItem` không try/catch, lại nằm
+   * TRƯỚC `onProductSearch` trong cùng chuỗi handler) ⇒ ném lỗi = chết luôn lần tìm đó, gõ phím nào
+   * cũng nổ. Tắt userscript tự điền ("hỗ trợ lên đơn") vẫn bị vì gõ tay cũng đi qua handler này:
+   * script kia chỉ là NGÒI, gốc là quota ~5 MB/origin đã đầy bởi các key dùng chung của cả site +
+   * loạt userscript cùng chạy page-world.
+   * BOTFAKE tự xử lý phần của mình theo 3 lớp, không bắt người dùng vào Application → Clear tay:
+   *  Lớp 1 (chủ động): trần cứng cho cache gid ngay lúc nạp — map không giới hạn như bản cũ có thể
+   *    phình vài MB (đo 60.000 khoá ở trên); gid nào bị cắt vẫn còn trong RAM cache
+   *    (__tempGlobalIdCache__) trong phiên, chỉ là sau F5 phải dò lại. Cache là dữ liệu tự tái tạo
+   *    được (WS/server/IndexedDB fb_meta_data) nên cắt là an toàn.
+   *  Lớp 2 (phản ứng): bọc Storage#setItem CHỈ cho key `search-term-product` của Pancake. Nổ
+   *    quota → dọn key tạm-thuộc-BOTFAKE (gid cache, log, khoá rác/peer cũ) → thử ghi lại 1 lần;
+   *    vẫn fail thì NUỐT riêng key này thay vì ném: giá trị nó chỉ là "từ khoá tìm trước đó"
+   *    (để mở lại đúng từ khoá cũ), mất cũng không ảnh hưởng kết quả tìm — đổi lại
+   *    `onProductSearch` phía sau chạy được bình thường. Key khác giữ nguyên hành vi ném lỗi gốc.
+   *  Lớp 3 (thủ công 1 lệnh): `window.__botfakeFreeQuota__()` — dọn cả key ssb_saved_lists* của
+   *    bản cũ (lite không đọc nữa nhưng cũng không tự xoá vì đó là dữ liệu người dùng; phải do
+   *    người dùng gọi lệnh) rồi in bảng dung lượng còn lại để thấy thủ phạm nếu không phải BOTFAKE. */
+  function trimPersistentGidMap(keepCount) {
+    const keys = Object.keys(persistentGidMap);
+    if (!keys.length || keys.length <= keepCount) return 0;
+    const cut = keys.length - keepCount;
+    const trimmed = {};
+    keys.slice(cut).forEach((k) => { trimmed[k] = persistentGidMap[k]; });
+    // Ghi bản nhỏ xuống trước: ném lỗi thì RAM giữ nguyên, caller xử lý (xoá hẳn/rồi cắt tiếp).
+    localStorage.setItem(GID_LS_KEY, JSON.stringify(trimmed));
+    keys.slice(0, cut).forEach((k) => { delete persistentGidMap[k]; });
+    return cut;
+  }
+  function ssbStorageTopKeys(limit) {
+    const rows = [];
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const v = localStorage.getItem(k) || '';
+        rows.push({ key: k, chars: k.length + v.length, kb: +(((k.length + v.length) * 2) / 1024).toFixed(1) });
+      }
+    } catch (e) { /* ignore */ }
+    rows.sort((a, b) => b.chars - a.chars);
+    return rows.slice(0, limit || 12);
+  }
+  /* Gom dung lượng theo NHÓM tiền tố — bắt kiểu "nghìn key nhỏ cộng lại thành vài MB"
+   * (vd fbStickerState_<packId>, cross_channel:last:<a>:<b>:<c>, pending_<pageId>) mà
+   * top-key đơn lẻ không lộ. Chỉ ĐỌC, không xoá gì. */
+  function ssbStorageGrouped() {
+    const PREFIXES = [
+      'ssb_saved_lists', 'ssb_global_id_cache_v1', 'ssb_gid_delta_v2_', 'ssb_send_tab_lock_v2', 'ssb_peers_v2:',
+      'botfake_unconfirmed_v1', 'botfake_late_evidence_v194', 'botfake_', 'ssb_',
+      'crm_form_values_', 'crm_history_table_', 'crm_recent_channels_',
+      'dataStickers_', 'fbStickerState_', 'cross_channel:last:', 'pending_',
+      'provinces_', 'pinnedFiles', 'comboProductsCanBeActive', 'search-term-product',
+    ];
+    const groups = {};
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const v = localStorage.getItem(k) || '';
+        let g = null;
+        for (let j = 0; j < PREFIXES.length; j += 1) {
+          if (k.indexOf(PREFIXES[j]) === 0) { g = PREFIXES[j] + '*'; break; }
+        }
+        if (!g) {
+          const suf = k.match(/_([A-Za-z][A-Za-z0-9]*)$/);
+          g = suf ? ('*_' + suf[1]) : k;
+        }
+        if (!groups[g]) groups[g] = { group: g, count: 0, chars: 0 };
+        groups[g].count += 1;
+        groups[g].chars += k.length + v.length;
+      }
+    } catch (e) { /* ignore */ }
+    return Object.keys(groups).map((g) => ({
+      group: groups[g].group,
+      count: groups[g].count,
+      kb: +(((groups[g].chars) * 2) / 1024).toFixed(1),
+      chars: groups[g].chars,
+    })).sort((a, b) => b.chars - a.chars);
+  }
+  /* Chẩn đoán quota chỉ-đọc: chạy __botfakeQuotaReport__() ở Console rồi dán kết quả
+   * ra (top key + gom nhóm) là biết đích danh key/script nào đang giữ chỗ. */
+  window.__botfakeQuotaReport__ = function () {
+    const grouped = ssbStorageGrouped();
+    const totalKb = Math.round(grouped.reduce((s, r) => s + r.chars, 0) * 2 / 1024);
+    console.log('[BOTFAKE] localStorage pancake.vn: ~' + totalKb + ' KB / ~5000 KB. Gom theo nhóm:');
+    console.table(grouped.map((r) => ({ group: r.group, soKey: r.count, KB: r.kb })));
+    console.log('Top key đơn lẻ:');
+    console.table(ssbStorageTopKeys(15).map((r) => ({ key: r.key, KB: r.kb })));
+    return { totalKb: totalKb, groups: grouped, topKeys: ssbStorageTopKeys(15) };
+  };
+  function freeDisposableBotfakeStorage() {
+    let touched = 0;
+    try { if (trimPersistentGidMap(3000)) touched += 1; } catch (e) {
+      try { localStorage.removeItem(GID_LS_KEY); touched += 1; } catch (e0) { /* ignore */ }
+    }
+    try {
+      const raw = localStorage.getItem(LOG_KEY) || '';
+      if (raw.length > 8000) {
+        let kept = null;
+        try {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) kept = JSON.stringify(arr.slice(-50));
+        } catch (e1) { kept = null; }
+        if (kept) localStorage.setItem(LOG_KEY, kept); else localStorage.removeItem(LOG_KEY);
+        touched += 1;
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      const kill = [];
+      const now = Date.now();
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.indexOf('ssb_send_tab_lock_v2') === 0) { kill.push(k); continue; }
+        // Shard cache gid dạng delta của bản BOTFAKE anh em (v194): lite không đọc key này,
+        // gid dò lại được — thuộc loại dùng-xong-bỏ như ssb_global_id_cache_v1.
+        if (k.indexOf('ssb_gid_delta_v2_') === 0) { kill.push(k); continue; }
+        if (k.indexOf('ssb_peers_v2:') === 0) {
+          const at = Number(localStorage.getItem(k));
+          if (at > 0 && now - at > 60000) kill.push(k);
+        }
+      }
+      kill.forEach((k) => { try { localStorage.removeItem(k); touched += 1; } catch (e2) { /* ignore */ } });
+    } catch (e) { /* ignore */ }
+    return touched;
+  }
+  function isQuotaError(e) {
+    return !!(e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+      || e.code === 22 || e.code === 1014));
+  }
+  try {
+    if (!Storage.prototype.__botfakeSearchTermGuard__) {
+      const origSetItem = Storage.prototype.setItem;
+      Storage.prototype.__botfakeSearchTermGuard__ = true;
+      Storage.prototype.setItem = function (k, v) {
+        if (k !== 'search-term-product') return origSetItem.call(this, k, v);
+        try { return origSetItem.call(this, k, v); } catch (e) {
+          if (!isQuotaError(e)) throw e;
+          try { freeDisposableBotfakeStorage(); } catch (e1) { /* ignore */ }
+          try { return origSetItem.call(this, k, v); } catch (e2) {
+            if (!isQuotaError(e2)) throw e2;
+            return undefined; // nuốt riêng key phụ này — xem chú thích Lớp 2 ở trên
+          }
+        }
+      };
+    }
+  } catch (e) { /* môi trường không cho vá Storage — bỏ qua, không chặn khởi động */ }
+  /* Trần cứng lúc nạp (Lớp 1): bản bền cũ có thể đã phình quá 12.000 khoá từ các phiên trước. */
+  try {
+    const GID_CACHE_MAX_KEYS = 12000;
+    const gidKeysNow = Object.keys(persistentGidMap);
+    if (gidKeysNow.length > GID_CACHE_MAX_KEYS) {
+      gidKeysNow.slice(0, gidKeysNow.length - GID_CACHE_MAX_KEYS)
+        .forEach((k) => { delete persistentGidMap[k]; });
+      // Bản bền được ghi lại ở lần flush kế (idle/pagehide) — không ghi ngay lúc nạp cho đỡ chặn.
+    }
+  } catch (e) { /* ignore */ }
+  /* Cảnh báo key cũ của các bản anh em (không tự xoá — xem Lớp 3): chỉ báo 1 dòng console lúc nạp.
+   * Họ key đã gặp thực tế trên máy người dùng: ssb_saved_lists* (bản full xưa),
+   * botfake_unconfirmed_v1 (sổ accounting của dòng lite1-fixed, trần 20.000 dòng ≈ 1 MB),
+   * botfake_late_evidence_v194 + ssb_gid_delta_v2_<n> (bản v194, mỗi shard ~150 KB). */
+  try {
+    let legacyChars = 0;
+    [SL_KEY, SL_BAK, SL_BAK + '2', SL_BAK + '3', SL_KEEP].forEach((k) => {
+      try { const v = localStorage.getItem(k); if (v) legacyChars += v.length; } catch (e) { /* ignore */ }
+    });
+    let siblingChars = 0;
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.indexOf('botfake_unconfirmed_v1') === 0 || k.indexOf('botfake_late_evidence') === 0
+          || k.indexOf('ssb_gid_delta_v2_') === 0) {
+          const v = localStorage.getItem(k) || '';
+          siblingChars += k.length + v.length;
+        }
+      }
+    } catch (e) { /* ignore */ }
+    const orphanChars = legacyChars + siblingChars;
+    if (orphanChars > 1000000) {
+      console.warn('[BOTFAKE] localStorage còn ~' + Math.round((orphanChars * 2) / 1024)
+        + ' KB key của các bản BOTFAKE cũ/anh em (ssb_saved_lists* ~' + Math.round((legacyChars * 2) / 1024)
+        + ' KB, botfake_unconfirmed/late_evidence/gid_delta ~' + Math.round((siblingChars * 2) / 1024)
+        + ' KB) — bản hiện tại không đọc các key này. '
+        + 'Chạy window.__botfakeFreeQuota__() để dọn trong 1 lệnh thay vì vào Application xoá tay.');
+    }
+  } catch (e) { /* ignore */ }
+  /* Lớp 3 — 1 lệnh dọn quota khi người dùng chủ động gọi từ Console. */
+  window.__botfakeFreeQuota__ = function () {
+    const totalKb = (rows) => Math.round(rows.reduce((s, r) => s + r.chars, 0) * 2 / 1024);
+    const beforeKb = totalKb(ssbStorageTopKeys(100000));
+    [SL_KEY, SL_BAK, SL_BAK + '2', SL_BAK + '3', SL_KEEP, LAST_SENT_KEY].forEach((k) => {
+      try { localStorage.removeItem(k); } catch (e) { /* ignore */ }
+    });
+    // Họ BOTFAKE anh em (lite1-fixed / v194) — chỉ xoá qua lệnh này vì đây là quyết định của
+    // người dùng: botfake_unconfirmed_v1 là sổ accounting "chưa xác nhận" đã tích luỹ,
+    // botfake_late_evidence* là sổ bằng chứng gửi trễ. Gid delta shards là cache, xoá tự do.
+    try {
+      const siblingKill = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.indexOf('ssb_gid_delta_v2_') === 0 || k.indexOf('botfake_unconfirmed_v1') === 0
+          || k.indexOf('botfake_late_evidence') === 0) siblingKill.push(k);
+      }
+      siblingKill.forEach((k) => {
+        try {
+          const v = localStorage.getItem(k) || '';
+          console.log('[BOTFAKE] Xoá ' + k + ' (~' + Math.round(((k.length + v.length) * 2) / 1024) + ' KB)');
+          localStorage.removeItem(k);
+        } catch (e) { /* ignore */ }
+      });
+    } catch (e) { /* ignore */ }
+    try { trimPersistentGidMap(2000); } catch (e) {
+      try { localStorage.removeItem(GID_LS_KEY); } catch (e0) { /* ignore */ }
+    }
+    try { freeDisposableBotfakeStorage(); } catch (e) { /* ignore */ }
+    const top = ssbStorageTopKeys(12);
+    const afterKb = totalKb(ssbStorageTopKeys(100000));
+    console.log('[BOTFAKE] Đã dọn quota: ~' + beforeKb + ' KB → ~' + afterKb + ' KB (giảm ~'
+      + Math.max(0, beforeKb - afterKb) + ' KB). Top key còn lại:');
+    console.table(top);
+    console.log('Gom theo nhóm (bắt cả nghìn key nhỏ cộng lại):');
+    console.table(ssbStorageGrouped().map((r) => ({ group: r.group, soKey: r.count, KB: r.kb })));
+    console.log('Vẫn đầy? Thủ phạm nằm trong 2 bảng trên (key của Pancake như crm_form_values_*, '
+      + 'dataStickers_*, fbStickerState_* hoặc của userscript khác) — xoá đúng key đó rồi F5. '
+      + 'Muốn xem lại bất cứ lúc nào: __botfakeQuotaReport__() (chỉ đọc, không xoá).');
+    return { freedKb: Math.max(0, beforeKb - afterKb), topKeys: top, groups: ssbStorageGrouped() };
+  };
   /* ═══ [v1.92.66] CHIA SẺ CACHE global_id GIỮA CÁC TAB — TRƯỚC ĐÂY MỖI TAB TỰ DÒ LẠI ═══
    * Người dùng chạy 2–3 page trên 2–3 tab cùng lúc. `ssb_global_id_cache_v1` là
    * localStorage (DÙNG CHUNG giữa các tab cùng origin), nhưng code chỉ ĐỌC nó MỘT LẦN lúc
