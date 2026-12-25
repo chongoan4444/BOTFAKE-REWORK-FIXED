@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.16-w200.127-nolock-quota
+// @version      1.93.12.17-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.16-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.17-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5688,6 +5688,12 @@
       // phân loại lỗi…) — dùng chung cho đường chờ ACK (lô nhỏ) và đường bắn-nhả (lô lớn, chạy nền).
       const settleSocketResult = async (rawIn) => {
       let raw = rawIn;
+      /* [v1.93.12.17] GHI SỔ FB-TỪ-CHỐI TẠI ĐÂY — điểm mọi kết quả socket đều qua.
+       * Trước: chỉ đường bắn-nhả truyền onRejected; đường chờ-ACK (await laneRunner) không
+       * truyền ⇒ isFbRejected() ở các cổng sau mù ⇒ ca socket-rejected rơi xuống ⚠ sót
+       * (đo ở log 15:57: 14 ca chỉ có 1 dòng ⚠, giữ tới watchdog ~16s) thay vì chốt ❌/đi Ext
+       * đúng luật. Map.set là idempotent — trùng với onRejected của đường bắn-nhả là vô hại. */
+      if (raw && raw.kind === 'rejected') { try { noteFbRejected(conv.id, 'Socket ACK rejected = FB từ chối nhận tin'); } catch (eNfr) { /* ignore */ } }
       if (photo) {
         ctx.nonReusableFbId = null;
         ctx.nonReusableFbIds = null;
@@ -6004,6 +6010,7 @@
                 return;
               }
               if (hasExt1545 && !extFallback1545Allowed()) {
+                noteExt1545Skipped(); // [v1.93.12.17] ca bị bỏ vì ngân sách đóng — đếm cho đường dò lại
                 /* [v1.93.3] FB ĐÃ BÁO KHÔNG NHẬN ĐƯỢC ⇒ ❌, KHÔNG vào bảng TỔNG HỢP.
                  * Chốt của người dùng: "chặn là chặn, gửi không được, tự gửi lại cũng không được".
                  * Ca CHƯA từng bị FB từ chối (chỉ hết ngân sách dò Ext) vẫn giữ ⚠ như cũ —
@@ -6087,6 +6094,10 @@
               releaseOutboundIfFinal('chuyen-ext'); // [v1.92.66] FB từ chối ⇒ chắc chắn chưa gửi
               return;
             }
+            /* [v1.93.12.17] Rơi xuống đây vì ngân sách Ext đang đóng (đã có Ext mà không được
+             * bắn) ⇒ tính 1 ca bỏ qua cho đường dò lại — trước đây sinceProbe không tăng
+             * nên cầu dao không bao giờ tự mở lại trong phiên. */
+            else if (hasExt1545 && !conv.__extFallback1545 && !extFallback1545Allowed()) noteExt1545Skipped();
             if (window && typeof window.__botfakeTrackStatus__ === 'function') window.__botfakeTrackStatus__(conv.id, 'fail');
             logFailGrouped(nm, 'Socket: FB từ chối lần 1 — không bắn lại Socket (0/N cứu được ở mọi lô đã đo)'
               + (hasExt1545 ? ' · ngân sách dò Ext đang đóng' : ' · không có Extension')
@@ -9023,6 +9034,10 @@
         const _isNoFace1545 = /1545041|không có mặt/i.test(String(r.error || ''));
         const _extAvail1545 = !!(window.__ExtensionAdapter__ && typeof window.__ExtensionAdapter__.send === 'function');
         if (_isNoFace1545 && ch !== 'ext' && _extAvail1545 && !conv.__extFallback1545) {
+          /* [v1.93.12.17] Socket đã rejected "không có mặt" = FB từ chối dứt khoát: ghi sổ
+           * ngay tại đây (đường chờ-ACK không truyền onRejected — xem settleSocketResult).
+           * Nhờ đó nhánh đóng-ngân-sách phía dưới chốt ❌ đúng luật v1.93.5 thay vì giữ ⚠ sót. */
+          if (ch === 'socket') { try { noteFbRejected(conv.id, 'Socket: FB từ chối nhận tin (không có mặt)'); } catch (eNfr9) { /* ignore */ } }
           if (extFallback1545Allowed()) {
             conv.__extFallback1545 = true;
             noteExt1545Attempt();
@@ -9036,6 +9051,7 @@
             };
           }
           conv.__extFallback1545 = true;
+          noteExt1545Skipped(); // [v1.93.12.17] ca bị bỏ vì ngân sách đóng — đếm cho đường dò lại
           /* ═══ [v1.92.66] CÂU NÀY TỪNG LÀ LỜI NÓI DỐI — ĐÃ SỬA ═══
            * Bản cũ in CỐ ĐỊNH: "đã đo 200 ca thì Extension cũng bị chặn". Lô 19:48 lặp câu đó
            * 3 611 lần trong khi `extTry1545.tried` = 0 và KHÔNG có dòng 🔒 nào ⇒ chưa từng đo
@@ -10280,10 +10296,25 @@
    * "chưa có kết quả" (quá hạn / không rõ) chỉ tính vào bộ đếm riêng, KHÔNG đóng sổ. */
   function noteExt1545Outcome(kind) {
     if (!extTry1545) return;
-    if (kind === 'saved') { extTry1545.saved++; extTry1545.streak = 0; return; }
+    /* [v1.93.12.17] Ext CỨU ĐƯỢC ca thật ⇒ MỞ LẠI ngân sách ngay. Trước: 'saved' chỉ
+     * streak=0 mà `closed` giữ nguyên true ⇒ cầu dao đóng một lần là đóng cả phiên trang
+     * (sockRetryBudgetState đã làm đúng ở 11400 — closed=false khi saved — bản này thiếu). */
+    if (kind === 'saved') {
+      extTry1545.saved++; extTry1545.streak = 0;
+      if (extTry1545.closed) {
+        extTry1545.closed = false; extTry1545.closedWhy = '';
+        try { logLine('🔓 Extension vừa cứu được ca "không có mặt" ⇒ MỞ LẠI ngân sách dò Ext cho lượt này.'); } catch (eRe) { /* ignore */ }
+      }
+      return;
+    }
     if (kind === 'blocked') noteExt1545Fail();          // 1545041 / không gửi được: bằng chứng
     else extTry1545.unknown = (extTry1545.unknown || 0) + 1; // quá hạn / không rõ
   }
+  /* [v1.93.12.17] ĐẾM CA BỊ BỎ QUA VÌ NGÂN SÁCH ĐANG ĐÓNG — trước đây sinceProbe KHÔNG nơi nào
+   * tăng (grep toàn file: chỉ đọc ở extFallback1545Allowed + reset 3 chỗ) ⇒ đường dò lại
+   * "1 ca/200 ca bị bỏ" là dead code: đóng một lần = đóng cả phiên, kể cả khi Ext đã sống lại.
+   * Gọi đúng 1 lần/ca tại các nhánh bỏ qua vì đóng (6006 / đường rơi 6079 / nhánh 9026). */
+  function noteExt1545Skipped() { extTry1545.sinceProbe++; }
   /* ═══ [v1.92.66] CẦU DAO EXT: `closed` PHẢI TỰ ĐÓNG ĐƯỢC TRONG CÙNG LƯỢT, VÀ PHẢI CÓ LOG ═══
    *
    * BỆNH (đo trên lô 19:48:22, 15 336 chat, page 881264518397934):
@@ -10653,9 +10684,17 @@
     const ok = Number(x.ok) || 0;
     const rej = Number(x.rejected) || 0;
     const resolved = ok + rej;
+    /* [v1.93.12.17] TRỪ các ca rejected đã chứng minh là KHÁCH không nhận được (API #551 /
+     * Ext 1545041 — hai kênh độc lập cùng kết luận) khỏi tử số. Trước: lô toàn nick chết
+     * (đo 15:57: API+Socket cùng từ chối 125/157) bị tính "ACK từ chối 81%" ⇒ báo động
+     * "phải F5" một lỗi của KÊNH trong khi F5 không cứu được nick đã chết. Kênh thật sự
+     * chết (rejected hàng loạt không có bằng chứng khách chết) vẫn báo động như cũ. */
+    const userDead = Math.max(0, Math.min(rej, Number(x.userDead) || 0));
+    const rejCh = rej - userDead;
     if (resolved >= 40) {
-      const pct = rej * 100 / resolved;
-      if (pct >= 30) out.push('ACK bị FB từ chối ' + pct.toFixed(1) + '% (' + rej + '/' + resolved + ')');
+      const pct = rejCh * 100 / resolved;
+      if (pct >= 30) out.push('ACK bị FB từ chối (kênh) ' + pct.toFixed(1) + '% (' + rejCh + '/' + resolved
+        + (userDead ? ', đã trừ ' + userDead + ' ca khách không nhận được' : '') + ')');
     }
     const total = Number(x.total) || 0;
     const unc = Number(x.unconfirmed) || 0;
@@ -13069,8 +13108,15 @@
     /* [v1.92.66] Reset `sinceProbe` cùng `tried`: nếu để lại, lượt sau `extFallback1545Allowed()`
      * có thể mở cửa dò lại NGAY ở ca đầu (vì sinceProbe còn ≥ 200 từ lượt trước) — tức cầu dao
      * mất tác dụng đúng lúc cần nhất. `closed`/`closedWhy` GIỮ NGUYÊN (như chú thích 1.92.49). */
+    /* [v1.93.12.17] ĐÍNH CHÍNH tương tác chết người của hai quyết định trên: sinceProbe vốn
+     * KHÔNG nơi nào tăng (đã vá noteExt1545Skipped ở các nhánh bỏ qua) ⇒ giữ closed qua lượt
+     * + reset sinceProbe=0 = Ext tắt vĩnh viễn cả phiên trang (đo: log 15:57 đóng sẵn từ lượt
+     * trước, tried=0, 14 ca socket-rejected không được thử Ext lần nào). Nay: closed mang
+     * sang thì đặt sinceProbe = ngưỡng ⇒ đúng ca đầu cần Ext của lượt này được DÒ LẠI bằng
+     * một lệnh thật; Ext cứu được ⇒ mở hẳn (noteExt1545Outcome 'saved'); Ext cũng bị chặn ⇒
+     * đóng tiếp và các ca sau tính ❌/⚠ như cũ. Chi phí tối đa: 1 lệnh Ext thừa/lượt. */
     extTry1545.tried = 0; extTry1545.saved = 0; extTry1545.streak = 0; extTry1545.unknown = 0;
-    extTry1545.sinceProbe = 0;
+    extTry1545.sinceProbe = extTry1545.closed ? extTry1545.PROBE_REOPEN_EVERY : 0;
     /* [v1.92.50] `photoUpStats` LÀ SỐ TÍCH LUỸ GIỮA CÁC LƯỢT — ĐÃ KIỂM CHỨNG, ĐO RA SAI.
      * Lô 2 413 chat (11:30) in "📷 12 362 ca · TB 1 312 ms · max 9 480 ms · lỗi 0";
      * lô 9 242 chat (11:34) in ĐÚNG Y NGUYÊN 12 362 / 1 312 / 9 480 / 0. Hai lô khác số chat,
@@ -14415,8 +14461,18 @@
         /* global_id "chỉ từ cache": có cache mà KHÔNG có nguồn nào khác trong lượt. */
         const _gidCacheOnly = (sendDiag.gidCache || 0) > 0
           && !(sendDiag.gidHttp || 0) && !(sendDiag.gidWs || 0) && !(sendDiag.gidExt || 0);
+        /* [v1.93.12.17] Đếm ca khách-chết đã chứng minh bằng kênh ĐỘC LẬP với Socket
+         * (why bắt đầu "API từ chối" / "Extension...") trong sổ fbRejectedIds của lượt này.
+         * Ghi từ Socket-rejected bị loại ra ở đây: nó là bằng chứng của chính kênh đang đo. */
+        let _userDead = 0;
+        try {
+          fbRejectedIds.forEach(function (rec) {
+            const w = String((rec && rec.why) || '');
+            if (w.indexOf('API từ chối') === 0 || w.indexOf('Extension') === 0) _userDead++;
+          });
+        } catch (eUd) { /* ignore */ }
         const _reasons = healthReasons({
-          ok: _okA, rejected: _rejA, total: totalAll,
+          ok: _okA, rejected: _rejA, total: totalAll, userDead: _userDead,
           unconfirmed: _uncList.length, extDead: _extDead, gidCacheOnly: _gidCacheOnly,
         });
         summaryCounters.unconfirmed = _uncList.length;
