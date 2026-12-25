@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.19-controlled-retry-safe
+// @version      1.93.12.20-no-false-window-block
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.19-CONTROLLED-RETRY-SAFE'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.20-NO-FALSE-WINDOW-BLOCK'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -3312,34 +3312,19 @@
   }
 
   // Tính thời gian (ms) kể từ tương tác cuối của KHÁCH (last_customer_interactive_at / lastAt).
-  // Khớp chuẩn dr() trong _app: cửa sổ 24h của Facebook chỉ tính theo tin nhắn cuối của KHÁCH
-  // (last_customer_interactive_at), TUYỆT ĐỐI không tính theo updated_at khi <24h (vì nhân viên gắn tag
-  // hoặc gửi tin cũng làm updated_at mới lên, từng gây ra 169 lần bắn nhầm vào API bị chặn ngoài 24h!).
+  // Khớp chuẩn dr() trong _app: cửa sổ 24h của Facebook chỉ tính theo tin nhắn cuối của KHÁCH.
+  // Khi mốc này null/không đọc được phải trả NaN (KHÔNG xác định), không suy diễn từ updated_at:
+  // updated_at có thể do nhân viên gắn tag, gửi tin hoặc tải ảnh nên không chứng minh khách đã ngoài 24h.
+  // Đặc biệt HAR có nhiều dòng last_customer_interactive_at=null; ép các dòng này thành 2 ngày
+  // làm script chặn cả lô trước khi gọi API. Server là nguồn kết luận cuối cùng khi dữ liệu thiếu.
   function getConvIdleMs(conv, full) {
     const f = full || conv || {};
     const c = conv || f || {};
-    const rawCustIdle = f.last_customer_interactive_at || f.lastAt || c.lastAt || '';
-    if (rawCustIdle) {
-      const t = Date.parse(/[zZ+]|\+\d{2}:?\d{2}$/.test(rawCustIdle) ? rawCustIdle : rawCustIdle + 'Z');
-      if (!isNaN(t)) return Date.now() - t;
-    }
-    // Nếu object hội thoại có updated_at/inserted_at từ API nhưng last_customer_interactive_at === null
-    // → khách chưa từng nhắn lại hoặc đã quá hạn từ lâu → chắc chắn ngoài 24h!
-    const rawUpd = f.updated_at || f.updatedAt || c.updatedAt || f.inserted_at || '';
-    if (rawUpd) {
-      const tUpd = Date.parse(/[zZ+]|\+\d{2}:?\d{2}$/.test(rawUpd) ? rawUpd : rawUpd + 'Z');
-      if (!isNaN(tUpd)) return Math.max(Date.now() - tUpd, 2 * 86400000);
-    }
-    const tm = String(c.time || f.time || '').trim();
-    if (tm && (/\/|\bTh\s*\d|\bCN\b|\b20\d{2}\b/i.test(tm))) {
-      const m = /(\d{1,2})\/(\d{1,2})$/.exec(tm);
-      if (m) {
-        const now = new Date();
-        if (Number(m[1]) === now.getDate() && Number(m[2]) === (now.getMonth() + 1)) return 3600000;
-      }
-      return 2 * 86400000;
-    }
-    return NaN;
+    const rawCustIdle = f.last_customer_interactive_at || f.lastAt
+      || c.last_customer_interactive_at || c.lastAt || '';
+    if (!rawCustIdle) return NaN;
+    const t = Date.parse(/[zZ+]|\+\d{2}:?\d{2}$/.test(rawCustIdle) ? rawCustIdle : rawCustIdle + 'Z');
+    return isNaN(t) ? NaN : Date.now() - t;
   }
 
   // nạp dữ liệu chat (ad_clicks + global_id) đúng request app khi mở chat. force=true → nạp ngay
