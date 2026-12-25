@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.13-w200.127-nolock-quota
+// @version      1.93.12.14-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.13-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.14-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -10463,19 +10463,38 @@
   /* ==ACCOUNTING-CORE-END== */
 
   const UNCONFIRMED_LS_KEY = 'botfake_unconfirmed_v1';
+  const UNCONFIRMED_MAX_ROWS = 2000;        // trần RAM + bản bền (trước: 20.000 dòng ≈ 1 MB)
+  const UNCONFIRMED_TTL_MS = 7 * 86400000;  // sổ cũ hơn 7 ngày tự hết hạn khi nạp/ghi
   const RELOAD_FLAG_KEY = 'botfake_reload_after_batch';
-  const unconfirmedIds = Object.create(null);   // convId → true, KHÔNG clear đầu lượt
+  const unconfirmedIds = Object.create(null);   // convId → mốc ghi sổ (ms), KHÔNG clear đầu lượt
+  /* [đối chiếu lượt này] Sổ này trước đây CHỈ CỘNG THÊM: không đối soát xoá khi tin đã được
+   * chứng minh tới nơi, RAM phình vô hạn trong phiên (bản bền cắt 2.000 lúc ghi nhưng RAM
+   * không cắt), và clearUnconfirmed() là dead code không nơi nào gọi. Hệ quả: id đã gửi
+   * thành công vẫn bị tính "chưa xác nhận" ở các phiên sau (sai lệch cảnh báo/thống kê)
+   * và giữ ~1 MB quota localStorage. Vá 3 điểm dưới đây là đủ, không đổi semantics:
+   * sổ vẫn chỉ để accounting/cảnh báo sau reload, không chặn gửi. */
+  function pruneUnconfirmedMap(map) {
+    try {
+      const now = Date.now();
+      Object.keys(map || {}).forEach(function (id) {
+        const t = Number(map[id]) || 0;
+        if (t && now - t > UNCONFIRMED_TTL_MS) delete map[id];
+      });
+      const alive = Object.keys(map || {});
+      if (alive.length > UNCONFIRMED_MAX_ROWS) {
+        alive.sort(function (a, b) { return (Number(map[a]) || 0) - (Number(map[b]) || 0); });
+        alive.slice(0, alive.length - UNCONFIRMED_MAX_ROWS).forEach(function (id) { delete map[id]; });
+      }
+    } catch (e) { /* ignore */ }
+  }
   function persistUnconfirmed(map, pageOf) {
     try {
+      pruneUnconfirmedMap(map || unconfirmedIds);
       const rows = [];
       Object.keys(map || {}).forEach(function (id) {
-        rows.push({ id: id, pageId: (pageOf && pageOf[id]) || String(id).split('_')[0] || '' });
+        rows.push({ id: id, pageId: (pageOf && pageOf[id]) || String(id).split('_')[0] || '', t: Number(map[id]) || 0 });
       });
-      // [quota-guard] Trần cũ 20.000 dòng ≈ 1 MB — một mình nó ăn ~1/5 quota localStorage
-      // của origin và là một trong các key làm Pancake nổ QuotaExceededError ở
-      // saveSearchProduct ('search-term-product'). Sổ này chỉ để accounting/báo cáo,
-      // không chặn gửi, nên giữ 2.000 dòng mới nhất còn đủ dùng (~100 KB).
-      localStorage.setItem(UNCONFIRMED_LS_KEY, JSON.stringify({ at: Date.now(), count: rows.length, rows: rows.slice(-2000) }));
+      localStorage.setItem(UNCONFIRMED_LS_KEY, JSON.stringify({ at: Date.now(), count: rows.length, rows: rows }));
       return rows.length;
     } catch (e) { return -1; }
   }
@@ -10485,13 +10504,40 @@
       if (!raw) return 0;
       const obj = JSON.parse(raw);
       const rows = (obj && obj.rows) || [];
-      rows.forEach(function (r) { if (r && r.id) unconfirmedIds[r.id] = true; });
-      return rows.length;
+      const now = Date.now();
+      const fallbackT = Number(obj && obj.at) || 0; // sổ cũ chưa có t từng dòng: dùng mốc ghi sổ chung
+      rows.forEach(function (r) {
+        if (!r || !r.id) return;
+        const t = Number(r.t) || fallbackT;
+        if (t && now - t > UNCONFIRMED_TTL_MS) return; // hết hạn: không nạp lại rác cũ
+        unconfirmedIds[r.id] = t || now;
+      });
+      pruneUnconfirmedMap(unconfirmedIds);
+      return Object.keys(unconfirmedIds).length;
     } catch (e) { return 0; }
   }
   function clearUnconfirmed() {
     try { localStorage.removeItem(UNCONFIRMED_LS_KEY); } catch (e) { /* ignore */ }
     Object.keys(unconfirmedIds).forEach(function (k) { delete unconfirmedIds[k]; });
+  }
+  window.__botfakeClearUnconfirmed__ = function () {
+    clearUnconfirmed();
+    console.log('[BOTFAKE] Đã xoá sổ chưa-xác-nhận (botfake_unconfirmed_v1).');
+  };
+  let unconfirmedPersistTimer = null;
+  function reconcileUnconfirmedDelivered(convId) {
+    // Đã có bằng chứng tin tới nơi (markDelivered) ⇒ bỏ id khỏi sổ. Ghi bền dồn 1 nhịp
+    // 1 s/lần (persist dựng lại toàn bộ rows) — xoá RAM là quyết định chính, bản bền theo sau.
+    try {
+      const id = String(convId);
+      if (!id || !unconfirmedIds[id]) return;
+      delete unconfirmedIds[id];
+      if (unconfirmedPersistTimer) return;
+      unconfirmedPersistTimer = setTimeout(function () {
+        unconfirmedPersistTimer = null;
+        try { persistUnconfirmed(unconfirmedIds, null); } catch (e) { /* ignore */ }
+      }, 1000);
+    } catch (e) { /* ignore */ }
   }
   /** Chạy sau khi trang tải lại do lô trước hỏng — chỉ ĐỌC sổ, không tự gửi lại. */
   function bootAfterReload() {
@@ -11054,6 +11100,9 @@
     else if (prev === 'api') summaryCounters.okApi = Math.max(0, summaryCounters.okApi - 1);
     if (finalFailedIds[convId]) { delete finalFailedIds[convId]; summaryCounters.fail = Math.max(0, summaryCounters.fail - 1); }
     if (uncertainIds[convId]) { delete uncertainIds[convId]; summaryCounters.unsure = Math.max(0, summaryCounters.unsure - 1); }
+    // [đối chiếu lượt này] Đã chứng minh tới nơi ⇒ đối soát xoá khỏi sổ chưa-xác-nhận bền vững,
+    // thay vì giữ lại vĩnh viễn như trước (clearUnconfirmed không ai gọi, sổ chỉ cộng dồn).
+    try { reconcileUnconfirmedDelivered(convId); } catch (e) { /* ignore */ }
     deliveredIds[convId] = ch;
     /* [v1.92.63] SỔ ĐỊNH TUYẾN PHẢI HỒI VỚI MỌI KÊNH GIAO ĐƯỢC — không chỉ Socket.
      * Bản 1.92.40 chỉ hồi khi `ch === 'socket'`. Hệ quả đo được trên log 20:41:43 (5 chat):
@@ -14151,7 +14200,7 @@
         const _uncList = Object.keys(uncertainIds || {});
         const _pageOf = {};
         _uncList.forEach(function (id) {
-          unconfirmedIds[id] = true;
+          unconfirmedIds[id] = Date.now(); // mốc t: để prune theo TTL + giữ mới nhất khi cắt trần
           _pageOf[id] = String(id).split('_')[0];
         });
         const _saved = persistUnconfirmed(unconfirmedIds, _pageOf);
