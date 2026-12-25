@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.15-w200.127-nolock-quota
+// @version      1.93.12.16-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.15-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.16-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -9149,8 +9149,11 @@
    * giữa cú click. Không có rIC (trình duyệt cũ) thì setTimeout 0 như mọi timer khác.
    * Không mất dữ liệu: 'pagehide' vẫn gọi persistLogStorage + gid flush ngay (xem bên dưới). */
   function flushPersistentGids() {
-    gidSaveTimer = null;
-    gidFlushIdleHandle = null;
+    /* [v1.93.12.16] HUỶ các lịch flush đang chờ trước khi ghi — trước đây chỉ gán null,
+     * khiến timer/rIC đã hẹn vẫn bắn sau (hại nhất là từ 'pagehide': tab sắp unload mà
+     * lịch cũ còn sống có thể ghi đè bản vừa flush). */
+    if (gidSaveTimer) { try { clearTimeout(gidSaveTimer); } catch (eCp) { /* ignore */ } gidSaveTimer = null; }
+    if (gidFlushIdleHandle) { try { cancelIdleCallback(gidFlushIdleHandle); } catch (eCi) { /* ignore */ } gidFlushIdleHandle = null; }
     try { localStorage.setItem(GID_LS_KEY, JSON.stringify(persistentGidMap)); } catch (e) {
       // [quota-guard] Quota đầy: gid là cache tự dò lại được — cắt nửa cũ nhất rồi ghi lại
       // bản nhỏ, thay vì nuốt lỗi và giữ nguyên cục quá khổ (làm Pancake nổ ở các key khác).
@@ -9428,7 +9431,7 @@
         }
       } catch (e) { /* ignore */ }
       flushPersistentGids();
-    }, wait < 1500 ? 1500 : wait);
+    }, Math.max(0, wait)); // [v1.93.12.16] trước: `wait < 1500 ? 1500 : wait` ép chờ đủ 1,5s cả khi đã quá due — nới cửa sổ mất gid khi F5
   }
 
   function putGidToMemCaches(key, val) {
@@ -16112,7 +16115,16 @@
       catch (e) { /* ignore */ }
     }
   }
-  try { window.addEventListener('pagehide', persistLogStorage); } catch (e) { /* ignore */ }
+  /* [v1.93.12.16] GHI GID NGAY KHI ĐÓNG/F5 TAB. Hai comment ở khối gid cache (~9150, ~9415)
+   * vẫn tuyên bố "'pagehide' vẫn ghi nốt ngay" nhưng listener duy nhất ở đây trước đó chỉ
+   * gọi persistLogStorage ⇒ gid dò trong cửa sổ chờ flush (timer + requestIdleCallback)
+   * bị mất khỏi localStorage khi tải lại trang — đúng triệu chứng "mất gid" sau F5. */
+  try {
+    window.addEventListener('pagehide', function () {
+      try { flushPersistentGids(); } catch (ePg) { /* ignore */ }
+      try { persistLogStorage(); } catch (ePg2) { /* ignore */ }
+    });
+  } catch (e) { /* ignore */ }
 
   /* [v1.92.31] Tiến độ thay cho từng dòng "✅ đã gửi".
    * Lô 20 259 chat sinh 14 167 dòng "đã gửi" gần như trùng nhau ⇒ lỗi/mốc quan trọng bị đẩy
