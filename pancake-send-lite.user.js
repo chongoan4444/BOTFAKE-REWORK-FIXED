@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.18-rate-limit-safe
+// @version      1.93.12.19-controlled-retry-safe
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.18-RATE-LIMIT-SAFE'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.19-CONTROLLED-RETRY-SAFE'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -1869,8 +1869,8 @@
     if (bfListRateLimitedUntil > Date.now()) return bfListRateLimitError();
     const req = bfNativeRequest(scope, cursor, currentCount);
     let lastError = '';
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      if (bfListRateLimitedUntil > Date.now()) return bfListRateLimitError();
+    const maxAttempts = 4; // một request ban đầu + tối đa 3 lần thử có backoff
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (!bfSameNativeScope(scope)) return { ok: false, scopeChanged: true, error: 'Bộ lọc Pancake đã đổi' };
       if (state.scanStopRequested) return { ok: false, stopped: true };
       const ctl = typeof AbortController === 'function' ? new AbortController() : null;
@@ -1894,14 +1894,20 @@
         noteServerClock(res.headers);
         if (res.status === 429) {
           lastError = 'HTTP 429';
-          bfListRateLimitPause(res, 2500);
-          return { ok: false, error: lastError + ' · đã tạm nghỉ, chưa bắn request mới', rateLimited: true };
+          delay = bfListRateLimitPause(res, 2500 * attempt);
+          if (attempt < maxAttempts) {
+            // Chờ đúng cooldown rồi thử lại CÙNG cursor; không bắn vòng retry mới.
+            const wait = await bfNativeWait(delay, scope);
+            if (wait !== 'ok') return bfNativeWaitError(scope, wait);
+            continue;
+          }
+          return { ok: false, error: lastError + ' · đã thử lại có kiểm soát nhưng vẫn bị 429', rateLimited: true };
         }
         if (res.status >= 500) {
           lastError = 'HTTP ' + res.status;
           delay = retryAfterMs(res, 1000 * attempt);
           if (delay > 60000) return { ok: false, error: lastError + ' · Retry-After > 60s' };
-          if (attempt < 3) {
+          if (attempt < maxAttempts) {
             const wait = await bfNativeWait(delay, scope);
             if (wait !== 'ok') return bfNativeWaitError(scope, wait);
           }
@@ -1921,7 +1927,7 @@
         if (timer !== null) clearTimeout(timer);
         if (bfNativeActiveCancel === cancel) bfNativeActiveCancel = null;
       }
-      if (attempt < 3) {
+      if (attempt < maxAttempts) {
         const wait = await bfNativeWait(delay, scope);
         if (wait !== 'ok') return bfNativeWaitError(scope, wait);
       }
@@ -2097,7 +2103,7 @@
         noteServerClock(r.headers);
         if (state.sending && [401, 403, 429, 503].includes(r.status)) { stopForPlatform(r, 'HTTP ' + r.status); return { ok: false, error: 'HTTP ' + r.status }; }
         if (r.status === 429 && reqOpts && reqOpts.retryOn429 === false) {
-          return { ok: false, error: 'HTTP 429', rateLimited: true };
+          return { ok: false, error: 'HTTP 429', rateLimited: true, status: r.status, headers: r.headers };
         }
         if (r.status === 429 || r.status >= 500) {
           lastErr = 'HTTP ' + r.status;
@@ -2423,41 +2429,63 @@
      * đúng thứ không được phép. Giữ 0; mọi cải thiện tốc độ tải phải đến từ đi đúng
      * next_cursor + thử lại page lỗi (xem retry riêng từng page bên dưới). */
     const RL_HELPER_BUDGET_START = 0;
-    const rl = { pauseUntil: 0, hits: 0, helperBudget: RL_HELPER_BUDGET_START, logged: false };
-    const rlNote429 = (res) => {
+    const rl = { pauseUntil: 0, hits: 0, helperBudget: RL_HELPER_BUDGET_START, logged: false, failedRateLimited: false };
+    const rlNote429 = (res, fallbackMs) => {
       rl.hits++;
-      bfListRateLimitPause(res, 2500);
-      rl.pauseUntil = Date.now() + 2500;
+      bfListRateLimitPause(res, fallbackMs || 2500);
+      rl.pauseUntil = bfListRateLimitedUntil;
       // 429 ⇒ giảm nửa số luồng phụ ĐANG được phép sống (6→3→1→0), cuối cùng chỉ còn tuyến gốc.
       rl.helperBudget = Math.max(0, Math.floor(rl.helperBudget / 2));
       if (!rl.logged) {
         rl.logged = true;
-        logLine('🧯 Server đang giới hạn tốc độ (429) — tự giảm luồng tải song song + nghỉ chung để qua cơn…');
+        logLine('🧯 Server đang giới hạn tốc độ (429) — nghỉ chung và retry có giới hạn, không bắn request liên tục…');
       }
     };
 
     const fetchPage = async (pageCount, cursor, currentCount, extra) => {
-      if (bfListRateLimitedUntil > Date.now()) {
-        rl.hits++;
-        return bfListRateLimitError();
-      }
       const eo = Object.assign({}, opts || {}, extra || {});
       const req = buildListRequest(pageCount, cursor, currentCount, token, eo.forceMulti || eo.singlePageId ? eo : opts);
       if (!req.ids.length) return { ok: false, error: 'Không xác định được page đang xem' };
-      // đang trong cơn 429 → mọi luồng cùng chờ hết giờ nghỉ chung thay vì đâm đầu vào server
-      if (!stopped() && Date.now() < rl.pauseUntil) await sleepUntil(rl.pauseUntil, 'rl-pause'); // [v1.92.9] thức ĐÚNG mốc
-      if (stopped()) return { ok: false, error: 'stopped' };
-      const res = await fetchJson(req.url, eo.tries || 3, { method: req.method, bodyObj: req.bodyObj, timeoutMs: eo.timeoutMs || 12000, retryOn429: false });
-      if (!res.ok) {
-        if (res.rateLimited || /429/.test(res.error || '')) {
-          rlNote429(res);
-          return { ok: false, error: res.error, rateLimited: true };
+      let rateLimitRetries = 0;
+      const maxRateLimitRetries = 3; // tối đa 4 request cho một page/cursor
+      while (true) {
+        if (bfListRateLimitedUntil > Date.now()) {
+          if (rateLimitRetries === 0) {
+            rl.failedRateLimited = true;
+            return bfListRateLimitError();
+          }
+          // Một lượt retry đang chờ cooldown; không được bỏ qua và bắn ngay.
+          await sleepUntil(bfListRateLimitedUntil, 'list-rate-limit-wait');
+          if (stopped()) return { ok: false, error: 'stopped' };
+          if (bfListRateLimitedUntil > Date.now()) {
+            rl.failedRateLimited = true;
+            return bfListRateLimitError();
+          }
         }
-        return { ok: false, error: res.error };
+        // đang trong cơn 429 → mọi luồng nghỉ chung; hiện chỉ có một worker.
+        if (!stopped() && Date.now() < rl.pauseUntil) await sleepUntil(rl.pauseUntil, 'rl-pause');
+        if (stopped()) return { ok: false, error: 'stopped' };
+        const res = await fetchJson(req.url, eo.tries || 3, { method: req.method, bodyObj: req.bodyObj, timeoutMs: eo.timeoutMs || 12000, retryOn429: false });
+        if (!res.ok) {
+          if (res.rateLimited || /429/.test(res.error || '')) {
+            const delay = 2500 * (rateLimitRetries + 1);
+            rlNote429(res, delay);
+            if (rateLimitRetries < maxRateLimitRetries && !stopped()) {
+              rateLimitRetries++;
+              // Chờ backoff rồi gọi lại fetchPage với đúng cursor, không fallback song song.
+              await sleepUntil(bfListRateLimitedUntil, 'list-rate-limit-wait');
+              if (stopped()) return { ok: false, error: 'stopped' };
+              continue;
+            }
+            rl.failedRateLimited = true;
+            return { ok: false, error: res.error, rateLimited: true };
+          }
+          return { ok: false, error: res.error };
+        }
+        const j = res.data || {};
+        if (j.success === false) return { ok: false, error: j.message || j.error || 'success=false' };
+        return { ok: true, data: j, ids: req.ids, unreadFirst: req.unreadFirst };
       }
-      const j = res.data || {};
-      if (j.success === false) return { ok: false, error: j.message || j.error || 'success=false' };
-      return { ok: true, data: j, ids: req.ids, unreadFirst: req.unreadFirst };
     };
 
     const pushConvs = (seg, convs) => {
@@ -2484,7 +2512,7 @@
           if (stopped() || res.error === 'stopped') {
             return { ok: true, rows: seg.items, stopped: true, incomplete: false };
           }
-          if (res.rateLimited || rl.hits > 0) return { ok: seg.items.length > 0, rows: seg.items, incomplete: true, rateLimited: true, error: res.error };
+          if (res.rateLimited || rl.failedRateLimited) return { ok: seg.items.length > 0, rows: seg.items, incomplete: true, rateLimited: true, error: res.error };
           if (guard === 1 && !forceMulti) { forceMulti = true; guard--; continue; }
           return guard === 1 ? { ok: false, error: 'API danh sách lỗi trang 1: ' + res.error } : { ok: true, rows: seg.items, incomplete: true };
         }
@@ -2539,8 +2567,9 @@
           const res = await fetchPage({}, seg.cursor, seg.items.length, { singlePageId: pid, tries: seg.started ? 2 : 3, timeoutMs: 12000 });
           if (!res.ok) {
             if (stopped()) return;
-            if (res.rateLimited || rl.hits > 0) {
+            if (res.rateLimited || rl.failedRateLimited) {
               incompletePages.add(pid);
+              stopAll = true; // hết lượt retry 429: không sang page khác để tạo burst mới
               return;
             }
             if (pageRetry < 3) {
@@ -2597,10 +2626,10 @@
        * cũng không xong thì vẫn dùng được phần đã tải — kèm cờ `partial` để nơi gọi biết
        * CHÍNH XÁC page nào thiếu và không bao giờ coi là "đủ cho chọn tất cả". */
       const fatalList = !total || firstPageErrors >= Math.ceil(probeIds.length / 2);
-      if (!stopAll && !stopped() && rl.hits === 0 && (incompletePages.size || fatalList || midErrors > 0)) {
+      if (!stopAll && !stopped() && !rl.failedRateLimited && (incompletePages.size || fatalList || midErrors > 0)) {
         const why = incompletePages.size
           ? (incompletePages.size + ' page tải chưa hết (' + Array.from(incompletePages).slice(0, 5).join(', ') + (incompletePages.size > 5 ? '…' : '') + ')')
-          : 'Tải song song theo page không khả thi';
+          : 'Tải theo page không khả thi';
         logLine('⚠ ' + why + ' — thử lại toàn bộ bằng đường tuần tự để có danh sách ĐẦY ĐỦ…');
         const retryAll = await loadSequentialOrStitch();
         // Đường chung xong đủ ⇒ dùng luôn (tốt nhất).
@@ -2649,8 +2678,8 @@
       rows.forEach((r, i) => { r.order = i; });
       logLine('⚡⚡ Tải theo page tuần tự ' + probeIds.length + ' page: ' + rows.length + ' chat trong ' + ((Date.now() - startedAt) / 1000).toFixed(1) + 's');
       if (onProgress) onProgress(rows.length, rows);
-      return { ok: true, rows, incomplete: rl.hits > 0, rateLimited: rl.hits > 0,
-        error: rl.hits > 0 ? 'HTTP 429 · đã dừng tải để tránh request lặp' : undefined };
+      return { ok: true, rows, incomplete: rl.failedRateLimited || incompletePages.size > 0, rateLimited: rl.failedRateLimited,
+        error: rl.failedRateLimited ? 'HTTP 429 · đã thử lại có kiểm soát nhưng vẫn bị giới hạn' : undefined };
     }
 
     return loadSequentialOrStitch();
@@ -2661,14 +2690,14 @@
       let p1;
       try {
         p1 = await fetchPage({}, null, 0, {});
-        if (!p1.ok && rl.hits === 0) {
+        if (!p1.ok && !rl.failedRateLimited) {
           const retryMulti = await fetchPage({}, null, 0, { forceMulti: true });
           if (retryMulti.ok) { p1 = retryMulti; forceMultiEndpoint = true; }
         }
       } catch (e) {
         return { ok: false, error: 'Không đọc được bộ lọc của app: ' + (e && e.message || e) };
       }
-      if (!p1 || !p1.ok) return { ok: false, error: 'API danh sách lỗi trang 1: ' + ((p1 && p1.error) || 'Không tải được'), rateLimited: rl.hits > 0 };
+      if (!p1 || !p1.ok) return { ok: false, error: 'API danh sách lỗi trang 1: ' + ((p1 && p1.error) || 'Không tải được'), rateLimited: rl.failedRateLimited };
 
       const seg0 = {
         items: [], set: new Set(),
@@ -2706,7 +2735,7 @@
         }
         const rangeDone = !!(seg0.cursor && !stopped() && isRangeSatisfied(seg0.set));
         if (seg0.cursor && !stopped() && !rangeDone) seg0.truncated = true;
-        return { ok: true, rows: seg0.items, incomplete: (!!seg0.truncated || rl.hits > 0) && !stopped(), stopped: stopped(), rangePartial: rangeDone, rateLimited: rl.hits > 0 };
+        return { ok: true, rows: seg0.items, incomplete: (!!seg0.truncated || rl.failedRateLimited) && !stopped(), stopped: stopped(), rangePartial: rangeDone, rateLimited: rl.failedRateLimited };
       }
 
       const STRIDES = [1.1, 2.2, 3.3, 4.4, 5.5, 6.6, 7.7, 8.8, 9.9, 11];
@@ -2793,7 +2822,7 @@
             if (rl.hits > 0 && (seg.ord || 0) >= rl.helperBudget) return;
             const res = await fetchPage(seg.pageCount, seg.cursor, seg.estCount + seg.items.length, { forceMulti: forceMultiEndpoint, tries: 2, timeoutMs: 10000 });
             if (!res.ok) {
-              if (res.rateLimited || rl.hits > 0) return;
+              if (res.rateLimited || rl.failedRateLimited) return;
               // v1.84.0: lỗi lẻ không giết luồng phụ nữa (chết sớm = mất hẳn 1 đường tải song song)
               if ((seg.errRetry = (seg.errRetry || 0) + 1) <= 6) { await sleepUntil(Date.now() + 1200 + Math.random() * 800); continue; }
               return;
@@ -2825,7 +2854,7 @@
         const res = await fetchPage(seg0.pageCount, seg0.cursor, seg0.items.length, { forceMulti: forceMultiEndpoint, tries: 3, timeoutMs: 12000 });
         if (!res.ok) {
           if (stopped() || res.error === 'stopped') break; // người dùng bấm dừng — không phải lỗi
-          if (res.rateLimited || rl.hits > 0) { seg0.truncated = true; break; }
+          if (res.rateLimited || rl.failedRateLimited) { seg0.truncated = true; break; }
           // v1.84.0: luồng gốc gặp lỗi lẻ (mạng chập chờn/server ì) thì nghỉ rồi tải tiếp ĐÚNG
           // cursor, tối đa 8 lần — danh sách chỉ thật sự hết khi server báo hết dữ liệu.
           seg0.errRetry = (seg0.errRetry || 0) + 1;
@@ -2867,7 +2896,7 @@
         + ' (~' + Math.round(seg0.items.length / Math.max(1, (Date.now() - startedAt) / 1000)) + ' chat/giây)'
         + (rl.hits ? ' · 🧯 dính 429×' + rl.hits + ' (đã tự giảm luồng)' : '')
         + (seg0.truncated ? ' · ⚠ CHƯA ĐẦY ĐỦ' : ''));
-      return { ok: true, rows: seg0.items, incomplete: (!!seg0.truncated || rl.hits > 0) && !stopped(), stopped: stopped(), rangePartial: rangeDone2, rateLimited: rl.hits > 0 };
+      return { ok: true, rows: seg0.items, incomplete: (!!seg0.truncated || rl.failedRateLimited) && !stopped(), stopped: stopped(), rangePartial: rangeDone2, rateLimited: rl.failedRateLimited };
     }
   }
 
