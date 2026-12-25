@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.24-safe-api-liveclip-fast-quota
+// @version      1.93.12.25-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.24-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.25-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -11265,7 +11265,8 @@
      * nó không làm cho những chat ĐANG ĐƯỢC CHỌN trở nên sai. Người dùng đã nhìn thấy tên
      * và tick từng chat trước khi bấm Chạy.
      * Nguy hiểm thật chỉ nằm ở "chọn tất cả": chọn theo danh sách thiếu ⇒ gửi thiếu người
-     * mà tưởng là đủ. Chặn đúng chỗ đó (mode === 'all'), cảnh báo với chuỗi/chat lẻ.
+     * mà tưởng là đủ. Chặn đúng chỗ đó (mode === 'all'); chuỗi/chat lẻ thì gửi thẳng
+     * phần đã chọn (không còn hộp xác nhận, chỉ ghi log).
      * Tin không mất: chat nằm ngoài danh sách đã tải thì cũng không nằm trong lựa chọn. */
     if (state.listIncomplete) {
       if (state.mode === 'all') {
@@ -11275,15 +11276,10 @@
         return;
       }
       const nSel = state.matches.filter((m) => m && m.checked).length;
-      const okGo = confirm('Danh sách tải CHƯA ĐẦY ĐỦ (còn page lỗi).\n\n'
-        + 'Vẫn gửi ' + nSel + ' chat ĐANG CHỌN?\n'
-        + '• Những chat đã chọn vẫn gửi bình thường.\n'
-        + '• Chỉ những chat KHÔNG nằm trong danh sách đã tải là không được gửi (không mất tin, chỉ thiếu người).');
-      if (!okGo) {
-        logLine('⏸ Người dùng hủy gửi vì danh sách chưa đầy đủ.');
-        return;
-      }
-      logLine('🟡 Vẫn gửi ' + nSel + ' chat đã chọn dù danh sách chưa đầy đủ (người dùng đã xác nhận).');
+      // Không còn hộp xác nhận "Vẫn gửi ...?" — người dùng không cần bước này nữa:
+      // gửi thẳng phần ĐÃ CHỌN, chỉ ghi log để biết danh sách đang thiếu (không chặn, không hỏi).
+      logLine('🟡 Danh sách tải chưa đầy đủ (còn page lỗi) — vẫn gửi ' + nSel
+        + ' chat đã chọn; chat không nằm trong danh sách đã tải sẽ không được gửi.');
     }
     state.confirmingSend = true;
     // Chốt lần cuối ngay trước hộp xác nhận: kể cả checklist cũ/stale vẫn không đưa ID đã nhớ vào snapshot gửi.
