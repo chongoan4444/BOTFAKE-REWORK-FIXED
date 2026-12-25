@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.23-safe-api-liveclip-fast-quota
+// @version      1.93.12.24-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.23-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.24-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -950,10 +950,14 @@
       const ids = new Set((state.matches || []).map((m) => m.id));
       return ids.has(start.id) && ids.has(endInfo.id);
     };
-    if (normalizeListForReuse() && endsCovered()) {
-      // Đã có danh sách + đủ 2 đầu chuỗi ⇒ KHÔNG gọi API. Người dùng chỉ tải khi họ bấm.
-      logLine('🔗 Dùng danh sách đã tải (' + state.allRows.size + ' chat, ' + listAgeText()
-        + ' trước) — KHÔNG gọi lại API.');
+    /* [v1.93.12.24] Hai đầu đã đủ trong matches (kể cả từ thứ tự sống — khách mới chèn
+     * đầu danh sách sau lúc quét, chưa có trong allRows) ⇒ KHÔNG quét lại API cho chuỗi
+     * này. Đồng bộ lite1-fixed .20 cho danh sách đóng băng theo khung thời gian. */
+    if (endsCovered()) {
+      // Đủ 2 đầu chuỗi ⇒ KHÔNG gọi API. Người dùng chỉ tải khi họ bấm.
+      logLine(normalizeListForReuse()
+        ? '🔗 Dùng danh sách đã tải (' + state.allRows.size + ' chat, ' + listAgeText() + ' trước) — KHÔNG gọi lại API.'
+        : '🔗 Hai đầu chuỗi đã đủ trong thứ tự đang hiển thị — KHÔNG gọi lại API.');
     } else {
       logLine('⚡ Danh sách hiện tại chưa đủ 2 đầu chuỗi — tự tải bổ sung cho chuỗi đã chọn: '
         + (start.name || start.id) + ' → ' + (endInfo.name || endInfo.id) + '… (bấm ⚡ Tải danh sách nếu muốn tải mới toàn bộ)');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.19-w200.127-nolock-quota
+// @version      1.93.12.20-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.19-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.20-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -1463,8 +1463,24 @@
       snippetRaw: endInfo.snippetRaw || richEnd.snippetRaw,
       time: endInfo.time || richEnd.time,
     };
-    // Chỉ dùng snapshot đúng bộ lọc. Không tự tải hoặc chọn một dải thiếu dữ liệu.
-    if (!normalizeListForReuse(true) || !state.allRows.has(start.id) || !state.allRows.has(endInfo.id)) {
+    /* Chỉ dùng snapshot đúng bộ lọc — HOẶC cả hai đầu chuỗi đều có trong danh sách SỐNG
+     * (Redux store của bộ lọc hiện tại). [v1.93.12.20] Nới thêm nhánh sống vì hai lý do
+     * của mô hình danh sách đóng băng theo khung thời gian:
+     *  (1) Thứ tự lúc quét (sort pinned→unread→updatedTs, hoà nhau giữ thứ tự API) có thể
+     *      khác thứ tự hiển thị ở các dòng CÙNG mốc thời gian — cắt theo thứ tự quét sẽ
+     *      sót đúng dòng hoà-mốc đứng ngay trên điểm cuối (đo trên ảnh: Nhung/Xuân Trang
+     *      cùng 14:10). computeMatches đã ưu tiên thứ tự sống từ .19.
+     *  (2) Khách MỚI chèn lên đầu danh sách sau lúc quét chưa có trong allRows — lấy nó
+     *      làm đầu chuỗi thì cổng cũ chặn cả chuỗi dù hai đầu vẫn sờ được trên màn hình.
+     * Vẫn không tự gọi API: chỉ đi tiếp khi dữ liệu đã có sẵn (snapshot hoặc store sống). */
+    let snapshotOk = false;
+    try { snapshotOk = !!(state.allRows && normalizeListForReuse(true) && state.allRows.has(start.id) && state.allRows.has(endInfo.id)); } catch (eSo) { snapshotOk = false; }
+    let liveOk = false;
+    try {
+      const liveIds = new Set(getReduxConversationListRows().map((r) => String(r.id)));
+      liveOk = liveIds.has(String(start.id)) && liveIds.has(String(endInfo.id));
+    } catch (eLo) { liveOk = false; }
+    if (!snapshotOk && !liveOk) {
       state.matches = [];
       highlightRows();
       logLine(state.scanning
@@ -1474,7 +1490,7 @@
       return;
     }
     computeMatches({ silentMissingLog: true });
-    logLine('🔗 Dùng danh sách đã tải (' + state.allRows.size + ' chat, ' + listAgeText()
+    logLine('🔗 Dùng danh sách đã tải (' + (state.allRows ? state.allRows.size : 0) + ' chat, ' + listAgeText()
       + ' trước) — KHÔNG gọi lại API danh sách.');
     const chainAlive = state.mode === 'range' && state.rangeStart
       && String(state.rangeStart.id) === String(start.id);
