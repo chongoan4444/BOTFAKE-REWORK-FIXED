@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.14-w200.127-nolock-quota
+// @version      1.93.12.15-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.14-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.15-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -9155,16 +9155,219 @@
       // [quota-guard] Quota đầy: gid là cache tự dò lại được — cắt nửa cũ nhất rồi ghi lại
       // bản nhỏ, thay vì nuốt lỗi và giữ nguyên cục quá khổ (làm Pancake nổ ở các key khác).
       try {
-        const keys = Object.keys(persistentGidMap);
-        const keep = Math.floor(keys.length / 2);
-        if (keep < 500) return;
-        const trimmed = {};
-        keys.slice(keys.length - keep).forEach((k) => { trimmed[k] = persistentGidMap[k]; });
-        localStorage.setItem(GID_LS_KEY, JSON.stringify(trimmed));
-        keys.slice(0, keys.length - keep).forEach((k) => { delete persistentGidMap[k]; });
+        const keep = Math.floor(Object.keys(persistentGidMap).length / 2);
+        if (keep >= 500) trimPersistentGidMap(keep);
       } catch (e2) { /* ignore */ }
     }
   }
+  /* ═══ [v1.93.12.15] JANITOR QUOTA — chống tái phát lỗi phình quota giết ô tìm sản phẩm ═══
+   * Đo trên máy người dùng: ssb_gid_delta_v2_* (cache gid dạng shard của bản BOTFAKE v194 —
+   * bản này KHÔNG ghi key đó; grep toàn file = 0 trước khi thêm khối này), cộng
+   * botfake_unconfirmed_v1 + botfake_late_evidence_v194, đã làm đầy quota ~5 MB/origin →
+   * Pancake saveSearchProduct (không try/catch, đứng trước onProductSearch) nổ
+   * QuotaExceededError mỗi keystroke. Xoá shards bằng tay chỉ là sơ cứu: bản ghi shards
+   * còn giữ map trong RAM nên flush kế tiếp ghi lại — quota đầy lại là chuyện sớm muộn
+   * chừng nào bản đó còn chạy (phần này janitor không can thiệp được từ bản lite).
+   * Khối dưới đây xử lý phần thuộc về bản lite + tàn dư của các bản anh em:
+   *  - Tự dọn khi Pancake nổ quota ở key 'search-term-product': cắt gid cache, xoá shards
+   *    mồ côi, prune sổ unconfirmed (sổ SỐNG của bản này — chỉ prune/ghi lại + reconcile
+   *    ở trên, KHÔNG xoá), cắt log, dọn khoá rác; vẫn fail thì nuốt RIÊNG key phụ đó để
+   *    onProductSearch chạy tiếp. Key khác giữ nguyên hành vi ném lỗi gốc.
+   *  - __botfakeQuotaReport__(): chẩn đoán chỉ-đọc (top key + gom nhóm tiền tố).
+   *  - __botfakeFreeQuota__(): dọn 1 lệnh các key mồ côi của bản anh em (shards,
+   *    late_evidence, ssb_saved_lists*) + cắt gid/log; sổ unconfirmed chỉ prune —
+   *    xoá hẳn nó phải gọi __botfakeClearUnconfirmed__() riêng. */
+  function trimPersistentGidMap(keepCount) {
+    const keys = Object.keys(persistentGidMap);
+    if (!keys.length || keys.length <= keepCount) return 0;
+    const cut = keys.length - keepCount;
+    const trimmed = {};
+    keys.slice(cut).forEach((k) => { trimmed[k] = persistentGidMap[k]; });
+    localStorage.setItem(GID_LS_KEY, JSON.stringify(trimmed));
+    keys.slice(0, cut).forEach((k) => { delete persistentGidMap[k]; });
+    return cut;
+  }
+  function ssbStorageTopKeys(limit) {
+    const rows = [];
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const v = localStorage.getItem(k) || '';
+        rows.push({ key: k, chars: k.length + v.length, kb: +(((k.length + v.length) * 2) / 1024).toFixed(1) });
+      }
+    } catch (e) { /* ignore */ }
+    rows.sort((a, b) => b.chars - a.chars);
+    return rows.slice(0, limit || 12);
+  }
+  function ssbStorageGrouped() {
+    const PREFIXES = [
+      'ssb_saved_lists', 'ssb_global_id_cache_v1', 'ssb_gid_delta_v2_', 'ssb_send_tab_lock_v2', 'ssb_peers_v2:',
+      'botfake_unconfirmed_v1', 'botfake_late_evidence_v194', 'botfake_', 'ssb_',
+      'crm_form_values_', 'crm_history_table_', 'crm_recent_channels_',
+      'dataStickers_', 'fbStickerState_', 'cross_channel:last:', 'pending_',
+      'provinces_', 'pinnedFiles', 'comboProductsCanBeActive', 'search-term-product',
+    ];
+    const groups = {};
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const v = localStorage.getItem(k) || '';
+        let g = null;
+        for (let j = 0; j < PREFIXES.length; j += 1) {
+          if (k.indexOf(PREFIXES[j]) === 0) { g = PREFIXES[j] + '*'; break; }
+        }
+        if (!g) {
+          const suf = k.match(/_([A-Za-z][A-Za-z0-9]*)$/);
+          g = suf ? ('*_' + suf[1]) : k;
+        }
+        if (!groups[g]) groups[g] = { group: g, count: 0, chars: 0 };
+        groups[g].count += 1;
+        groups[g].chars += k.length + v.length;
+      }
+    } catch (e) { /* ignore */ }
+    return Object.keys(groups).map((g) => ({
+      group: groups[g].group,
+      count: groups[g].count,
+      kb: +(((groups[g].chars) * 2) / 1024).toFixed(1),
+      chars: groups[g].chars,
+    })).sort((a, b) => b.chars - a.chars);
+  }
+  window.__botfakeQuotaReport__ = function () {
+    const grouped = ssbStorageGrouped();
+    const totalKb = Math.round(grouped.reduce((s, r) => s + r.chars, 0) * 2 / 1024);
+    console.log('[BOTFAKE] localStorage pancake.vn: ~' + totalKb + ' KB / ~5000 KB. Gom theo nhóm:');
+    console.table(grouped.map((r) => ({ group: r.group, soKey: r.count, KB: r.kb })));
+    console.log('Top key đơn lẻ:');
+    console.table(ssbStorageTopKeys(15).map((r) => ({ key: r.key, KB: r.kb })));
+    return { totalKb: totalKb, groups: grouped, topKeys: ssbStorageTopKeys(15) };
+  };
+  function freeDisposableBotfakeStorage() {
+    let touched = 0;
+    try { if (trimPersistentGidMap(3000)) touched += 1; } catch (e) {
+      try { localStorage.removeItem(GID_LS_KEY); touched += 1; } catch (e0) { /* ignore */ }
+    }
+    try {
+      const raw = localStorage.getItem(LOG_KEY) || '';
+      if (raw.length > 8000) {
+        let kept = null;
+        try {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) kept = JSON.stringify(arr.slice(-50));
+        } catch (e1) { kept = null; }
+        if (kept) localStorage.setItem(LOG_KEY, kept); else localStorage.removeItem(LOG_KEY);
+        touched += 1;
+      }
+    } catch (e) { /* ignore */ }
+    try {
+      // Sổ unconfirmed của bản NÀY: chỉ prune + ghi lại bản đã cắt (reconcile ở trên lo phần
+      // xoá từng id đã giao). KHÔNG xoá sổ ở đường tự động này.
+      pruneUnconfirmedMap(unconfirmedIds);
+      persistUnconfirmed(unconfirmedIds, null);
+      touched += 1;
+    } catch (e) { /* ignore */ }
+    try {
+      const kill = [];
+      const now = Date.now();
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.indexOf('ssb_send_tab_lock_v2') === 0) { kill.push(k); continue; }
+        if (k.indexOf('ssb_gid_delta_v2_') === 0) { kill.push(k); continue; }
+        if (k.indexOf('ssb_peers_v2:') === 0) {
+          const at = Number(localStorage.getItem(k));
+          if (at > 0 && now - at > 60000) kill.push(k);
+        }
+      }
+      kill.forEach((k) => { try { localStorage.removeItem(k); touched += 1; } catch (e2) { /* ignore */ } });
+    } catch (e) { /* ignore */ }
+    return touched;
+  }
+  function isQuotaError(e) {
+    return !!(e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED'
+      || e.code === 22 || e.code === 1014));
+  }
+  try {
+    if (!Storage.prototype.__botfakeSearchTermGuard__) {
+      const origSetItem = Storage.prototype.setItem;
+      Storage.prototype.__botfakeSearchTermGuard__ = true;
+      Storage.prototype.setItem = function (k, v) {
+        if (k !== 'search-term-product') return origSetItem.call(this, k, v);
+        try { return origSetItem.call(this, k, v); } catch (e) {
+          if (!isQuotaError(e)) throw e;
+          try { freeDisposableBotfakeStorage(); } catch (e1) { /* ignore */ }
+          try { return origSetItem.call(this, k, v); } catch (e2) {
+            if (!isQuotaError(e2)) throw e2;
+            return undefined; // nuốt riêng key phụ này — xem chú thích đầu khối janitor
+          }
+        }
+      };
+    }
+  } catch (e) { /* môi trường không cho vá Storage — bỏ qua, không chặn khởi động */ }
+  try {
+    const GID_CACHE_MAX_KEYS = 12000;
+    const gidKeysNow = Object.keys(persistentGidMap);
+    if (gidKeysNow.length > GID_CACHE_MAX_KEYS) {
+      gidKeysNow.slice(0, gidKeysNow.length - GID_CACHE_MAX_KEYS)
+        .forEach((k) => { delete persistentGidMap[k]; });
+    }
+  } catch (e) { /* ignore */ }
+  try {
+    let orphanChars = 0;
+    const orphanOf = (k) => {
+      try { const v = localStorage.getItem(k); if (v) orphanChars += k.length + v.length; } catch (e) { /* ignore */ }
+    };
+    [SL_KEY, SL_BAK, SL_BAK + '2', SL_BAK + '3', SL_KEEP].forEach(orphanOf);
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && (k.indexOf('botfake_late_evidence') === 0 || k.indexOf('ssb_gid_delta_v2_') === 0)) orphanOf(k);
+      }
+    } catch (e) { /* ignore */ }
+    if (orphanChars > 1000000) {
+      console.warn('[BOTFAKE] localStorage còn ~' + Math.round((orphanChars * 2) / 1024)
+        + ' KB key mồ côi của các bản BOTFAKE anh em (ssb_saved_lists*, ssb_gid_delta_v2_* '
+        + 'của v194, botfake_late_evidence*) — bản này không ghi các key đó. '
+        + 'Chạy window.__botfakeFreeQuota__() để dọn trong 1 lệnh thay vì vào Application xoá tay.');
+    }
+  } catch (e) { /* ignore */ }
+  window.__botfakeFreeQuota__ = function () {
+    const totalKb = (rows) => Math.round(rows.reduce((s, r) => s + r.chars, 0) * 2 / 1024);
+    const beforeKb = totalKb(ssbStorageTopKeys(100000));
+    [SL_KEY, SL_BAK, SL_BAK + '2', SL_BAK + '3', SL_KEEP, LAST_SENT_KEY].forEach((k) => {
+      try { localStorage.removeItem(k); } catch (e) { /* ignore */ }
+    });
+    try {
+      const siblingKill = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        if (k.indexOf('ssb_gid_delta_v2_') === 0 || k.indexOf('botfake_late_evidence') === 0) siblingKill.push(k);
+      }
+      siblingKill.forEach((k) => {
+        try {
+          const v = localStorage.getItem(k) || '';
+          console.log('[BOTFAKE] Xoá ' + k + ' (~' + Math.round(((k.length + v.length) * 2) / 1024) + ' KB)');
+          localStorage.removeItem(k);
+        } catch (e) { /* ignore */ }
+      });
+    } catch (e) { /* ignore */ }
+    try { trimPersistentGidMap(2000); } catch (e) {
+      try { localStorage.removeItem(GID_LS_KEY); } catch (e0) { /* ignore */ }
+    }
+    try { freeDisposableBotfakeStorage(); } catch (e) { /* ignore */ }
+    const top = ssbStorageTopKeys(12);
+    const afterKb = totalKb(ssbStorageTopKeys(100000));
+    console.log('[BOTFAKE] Đã dọn quota: ~' + beforeKb + ' KB → ~' + afterKb + ' KB (giảm ~'
+      + Math.max(0, beforeKb - afterKb) + ' KB). Top key còn lại:');
+    console.table(top);
+    console.log('Gom theo nhóm (bắt cả nghìn key nhỏ cộng lại):');
+    console.table(ssbStorageGrouped().map((r) => ({ group: r.group, soKey: r.count, KB: r.kb })));
+    console.log('Lưu ý: botfake_unconfirmed_v1 là sổ SỐNG của bản này nên chỉ được prune, '
+      + 'muốn xoá hẳn hãy gọi __botfakeClearUnconfirmed__(). Xem lại bất cứ lúc nào: __botfakeQuotaReport__().');
+    return { freedKb: Math.max(0, beforeKb - afterKb), topKeys: top, groups: ssbStorageGrouped() };
+  };
   /* ═══ [v1.92.66] CHIA SẺ CACHE global_id GIỮA CÁC TAB — TRƯỚC ĐÂY MỖI TAB TỰ DÒ LẠI ═══
    * Người dùng chạy 2–3 page trên 2–3 tab cùng lúc. `ssb_global_id_cache_v1` là
    * localStorage (DÙNG CHUNG giữa các tab cùng origin), nhưng code chỉ ĐỌC nó MỘT LẦN lúc
