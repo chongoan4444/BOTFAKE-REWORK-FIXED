@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.21-w200.127-nolock-quota
+// @version      1.93.12.22-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.21-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.22-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -11917,6 +11917,38 @@
       return snippetVerdict(convs, convId, pageId, psid, want, sentAtMs);
     } catch (e) { return 'unknown'; }
   }
+  /* [v1.93.12.22] BẰNG CHỨNG DƯƠNG CHO CA ẢNH QUA ENDPOINT HỘI THOẠI (snippet).
+   * confirmViaSnippet chỉ so CHỮ (want ≥ 12 ký tự) ⇒ ca gửi ảnh-đơn (text rỗng/ngắn —
+   * vd câu nhanh 1 ảnh) không bao giờ phán 'yes'. photoMovedVerdict là chuẩn đã dùng ở
+   * probeBuVerdict để HỦY bù (tin đã tới): hội thoại vừa động đúng lúc gửi + tin cuối do
+   * chính page này gửi. Dùng làm bằng chứng nâng ⚠→✅ ở kiểm chứng Ext — trang bị cho
+   * thread dài (lịch sử chỉ trả 25 tin CŨ NHẤT, tin vừa gửi không nằm trong đó).
+   * Lô 09:18 (1987 chat, .20): 438 ca Ext khai success bị chốt ❌ vì cả hai đường cũ đều
+   * mù với ca ảnh/thread dài, trong khi ngoài Pancake tin đã tới (người dùng đếm ~1k4–1k5
+   * nhận được, script báo ✅ ~900). */
+  async function confirmViaPhotoMoved(conv, full, pageId, convId, sentAtMs) {
+    try {
+      const psid = psidOf(conv, full);
+      if (!pageId || !psid) return 'unknown';
+      const url = apiBase() + '/v1/conversations/customer/' + encodeURIComponent(psid)
+        + '?pages[' + encodeURIComponent(pageId) + ']=0';
+      const res = await ctxFetchLane(() => fetchJson(url, 1, { timeoutMs: 8000 }));
+      if (!res || !res.ok || !res.data || res.data.success === false) return 'unknown';
+      const convs = res.data.conversations || (res.data.data && res.data.data.conversations) || [];
+      return photoMovedVerdict(convs, convId, pageId, psid, sentAtMs);
+    } catch (e) { return 'unknown'; }
+  }
+  // Ảnh có khớp được trong lịch sử không: attachment lịch sử KHÔNG có id (đo 230 mẫu HAR)
+  // ⇒ chỉ dims width×height mới khớp được. Không dims + không chữ ⇒ "không thấy" là
+  // «máy không biết», không phải bằng chứng tin chưa tới.
+  function photoDimsKnown(photo) {
+    const items = photo && (Array.isArray(photo.items) ? photo.items : [photo]);
+    if (!Array.isArray(items)) return false;
+    for (const p of items) {
+      if (p && Number(p.w) && Number(p.h)) return true;
+    }
+    return false;
+  }
 
   /* ===== [v1.92.30] CỔNG "CHỨNG MINH VẮNG MẶT" TRƯỚC MỌI LẦN BẮN THỨ 2 =====
    * LỖI GỐC CỦA VIỆC LẶP: bù chỉ được phép chạy khi `sent === false`, mà trong code có 6 nguồn trả
@@ -12239,6 +12271,19 @@
           } catch (eSt3) { /* ignore */ }
         }
 
+        /* [v1.93.12.22] Cổng chứng minh phán 'yes' = hội thoại ĐÃ có tin — snippet khớp ở
+         * lần dò MUỘN (≥14 s, sau khi server cập nhật) hoặc ca ảnh: hội thoại vừa động đúng
+         * lúc gửi do chính page gửi (photoMovedVerdict). Trước đây 'yes' rơi thẳng xuống
+         * "GIỮ ⚠" cuối hàm ⇒ tin đã tới vẫn tính ⚠ (lô 09:18: hàng trăm ca socket mất ACK
+         * nằm lại ⚠ dù cổng đã phán yes). Chốt ✅ bằng đúng chuẩn bằng chứng vốn dùng để
+         * HỦY mọi lần bù — không nới điều kiện nào khác. */
+        if (socksProof === 'yes') {
+          verifyStats.found++;
+          markDelivered(conv.id, 'socket');
+          try { postSendSideEffects(conv); } catch (e) { /* ignore */ }
+          logFailGrouped(nm, 'kiểm chứng: hội thoại ĐÃ có tin (cổng chứng minh phán yes) — tính ✅ Socket', '🔎', conv.id);
+          return;
+        }
         if (socksProof === 'absent' && !hasExtNow) {
           logFailGrouped(nm, 'kiểm chứng: hội thoại KHÔNG có tin nhưng KHÔNG còn kênh gửi (Extension chưa nối) — GIỮ ⚠, vào bảng TỔNG HỢP', '🔎', conv.id);
         }
@@ -12444,10 +12489,28 @@
           extClaimUnsure[String(conv.id)] = true; // [v1.93.2]
           return;
         }
+        /* [v1.93.12.22] HAI CỬA SỔ MÙ của đường chốt-❌-Ext (lô 09:18, 1987 chat):
+         * (1) Response đúng 25 tin + tin mới nhất đã cũ >60 s ⇒ cửa sổ là ĐẦU thread
+         *     (tin vừa gửi KHÔNG BAO GIỜ nằm trong đó — đo 89/89 response ở [v1.92.29]).
+         *     Đường Socket đã có chốt này (`histTruncatedOld` → giữ ⚠) nhưng đường Ext
+         *     chốt ❌ thì KHÔNG ⇒ 438 ca Ext khai success bị chốt ❌ oan hàng loạt.
+         * (2) Ca ảnh-đơn không chữ: historyVerdict chỉ khớp ảnh bằng dims (attachment
+         *     không có id), snippet chỉ khớp chữ ≥12 ⇒ không dims + không chữ thì "không
+         *     thấy" không chứng minh được gì.
+         * Cả hai ⇒ đánh dấu extClaimUnsure («máy không biết») để finally GIỮ ⚠, không chốt ❌. */
+        if (msgs.length >= 25) {
+          const newestH = newestMsgTimeMs(msgs);
+          if (newestH && (Date.now() - newestH) > 60000) extClaimUnsure[String(conv.id)] = true;
+        }
+        if (!want && photo && !photoDimsKnown(photo)) extClaimUnsure[String(conv.id)] = true;
         let found = isMessageDeliveredInHistory(msgs, pageId, want, photo, sentAtMs);
         // [v1.92.29] Thread > 25 tin thì đọc lịch sử không bao giờ thấy tin mới ⇒ kiểm thêm
         // bằng `snippet`. Chỉ nâng ⚠→✅, không bao giờ gửi lại.
         if (!found) found = (await confirmViaSnippet(conv, f, pageId, convId, want, sentAtMs)) === 'yes';
+        // [v1.93.12.22] Ca CÓ ẢNH: snippet-chữ mù với ảnh-đơn ⇒ hỏi thẳng hội thoại xem có
+        // vừa động đúng lúc gửi do chính page gửi không (photoMovedVerdict — cùng chuẩn
+        // probeBuVerdict dùng để hủy bù). Có ⇒ ✅; không ⇒ giữ nguyên luồng ⚠/❌ như cũ.
+        if (!found && photo) found = (await confirmViaPhotoMoved(conv, f, pageId, convId, sentAtMs)) === 'yes';
         if (found) {
           extTimeoutStats.found++;
           markDelivered(conv.id, 'ext');
