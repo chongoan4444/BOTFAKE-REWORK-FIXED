@@ -1,0 +1,215 @@
+# Vì sao “Bắt cmt” lại dừng: `CMT chưa hoàn tất, giữ khách để kiểm tra`
+
+Tài liệu này đọc log bạn gửi, đối chiếu với `Chia-mess-2.0.27.user.js`, và ghi lại:
+1) dòng log nào là **lỗi thật**, dòng nào là **rác của chính Pancake**;
+2) các nhánh logic khiến script **dừng cả F1**;
+3) bản sửa `Chia-mess-2.0.28.user.js` (đã kèm test).
+
+---
+
+## 1. Ba nhóm log trong console — chỉ một nhóm là lỗi thật
+
+### 1.1. CSP `Creating a worker from 'blob:https://pancake.vn/...'`
+```
+Creating a worker from 'blob:https://pancake.vn/...' violates the following Content Security Policy directive:
+"script-src 'self' ... https://cdn.jsdelivr.net" ... 'worker-src' was not explicitly set, so 'script-src' is used as a fallback.
+The policy is report-only, so the violation has been logged but no further action has been taken.
+```
+- CSP của pancake.vn **không có `blob:`** trong `script-src` và **không khai báo `worker-src`**.
+- Script này tạo keep-alive worker bằng blob URL:
+  `startTabKeepAlive() → new Worker(URL.createObjectURL(new Blob([...])))`.
+  (Bundle của Pancake chỉ tạo worker từ `https://.../static/opus-media-recorder/...`, không dùng blob — nên dòng log này là **của userscript**.)
+- Vì policy là **report-only** nên worker **vẫn chạy**, chỉ bị ghi log. Đây là **rác, không phải nguyên nhân lỗi**.
+- Điểm đáng sửa: `bootUi()` gọi `startTabKeepAlive()` và hàm này `stopTabKeepAlive()` rồi tạo worker mới → mỗi lần khởi động lại script là một dòng CSP nữa. 2.0.28 tạo **duy nhất một lần/phiên**, nhớ trạng thái bị chặn và có nhịp dự phòng 1s.
+
+### 1.2. `api/v1/pages/<page_id>/avatar/<psid> 404`
+- Đây là **Pancake tự gọi** avatar của khách/page và bị 404 (khách không có avatar hoặc PSID chưa có ảnh). Không liên quan tới script, không ảnh hưởng luồng gửi.
+
+### 1.3. `color: / need fix color to: / text: / need fix text to: / not have:`
+- Nằm trong bundle của Pancake (`conversation-6fb2829dfc9df3c4.v6.js`), hàm
+  `>>> need check tag in page:` — app tự so danh sách thẻ trên server với thẻ đang render.
+- `not have:` (index 207 → 300) là các ô thẻ **chưa được cấu hình màu/chữ**, không phải lỗi của script.
+
+### 1.4. `requests: Array(1) / IN_DELAY_SEND_INBOX / STOP_DELAY / send_inbox_private_reply / Transaction committed!`
+- Cũng là log nội bộ của app Pancake (khi có private reply được gửi + IndexedDB commit). Bình thường.
+
+---
+
+## 2. Lỗi thật: script dừng cả lượt bắt chỉ vì một comment
+
+```
+[Pancake Auto] Flow 16 CMT chưa hoàn tất, giữ khách để kiểm tra.
+[Pancake Auto] Flow 16: DỪNG sau comment để tránh bỏ khách hoặc gửi lại preview.
+```
+Đây **không phải crash**: đó là nhánh “dừng an toàn” trong `runTarget()`:
+`processComment()` trả `'preview-pending'` → `cloneHandoff = true` → `finally` tắt F1 (`f1State='off'`), đóng observer.
+Hệ quả: **mọi hội thoại phía sau bị bỏ**, và comment đang lỗi bị `heldComments` giữ **vĩnh viễn** (chỉ được xoá khi `waitPreviewApiOutcome` kết thúc thành công, hoặc F5).
+
+Vấn đề thiết kế: `'preview-pending'` được dùng cho **6 nguyên nhân rất khác nhau**, trong đó chỉ 1–2 nguyên nhân thật sự nguy hiểm (có thể đã gửi mà chưa xác nhận). Các nhánh còn lại **không in ra console** gì cả — nên log của bạn chỉ thấy “CMT chưa hoàn tất” mà không biết vì sao.
+
+| # | Nhánh trong `processComment()` | Đã gửi /'? | 2.0.27 có log? | Mức nguy hiểm |
+|---|---|---|---|---|
+| 1 | `nameOk` sai hoặc `phoneTarget.customer` rỗng (hết 4s `ensureOpenedNameMatches`) | **Chưa gửi gì** | ❌ im lặng | Thấp (chỉ là chưa nhận diện được khách) |
+| 2 | `heldComments.has(itemKey)` — comment bị giữ từ lượt trước | Chưa gửi | ❌ im lặng | Thấp |
+| 3 | `priorAttempt` còn treo (`requests` có mà chưa `success/failed`) → `RECHECK_PENDING` | Có thể đã gửi | ❌ im lặng | Cao (nên giữ) |
+| 4 | `waitPreviewApiOutcome` hết 12s/30s không khớp request (`NO_MATCH` / `UNKNOWN` / `BACKGROUND` / `AMBIGUOUS`) | Chưa rõ | ✅ có warn | Cao |
+| 5 | **API đã trả `{"id","success":true}` nhưng chưa đóng/không xác minh được khung preview** (`CLOSE_UNVERIFIED`) | **Đã gửi chắc chắn** | ❌ im lặng | **Thấp — lại là nhánh hay gặp nhất** |
+| 6 | `waitPreviewIdentity` / `openPreviewAndFill` fail trước khi click gửi | Chưa gửi /' | ✅ có warn | Trung bình |
+
+Đối chiếu log của bạn: ngay trước khi dừng chỉ có
+```
+[Pancake Auto] PREVIEW-API success requests 1 inflight 0 ms 3873
+```
+rồi tới `Flow 16 CMT chưa hoàn tất` — **không có warn nào ở giữa**. Nghĩa là lượt đó rơi vào nhánh **im lặng**: hoặc (5) đóng khung thất bại sau khi API đã xác nhận, hoặc (1)/(2)/(3).
+
+### Vì sao (5) hay xảy ra
+`closeConfirmedPreview()` (2.0.27) chỉ có **một** cách đóng:
+```js
+const icon = getPreviewCloseButton();
+if (!icon || !isElementVisible(icon)) return false;   // ← bỏ cuộc, không log
+```
+`getPreviewCloseButton()` chỉ tìm 5 selector `svg.close-icon` / `.preview-title__action` / `.modal-preview__title`.
+Khi modal Ant đang chạy animation đóng, hoặc Pancake render lại tiêu đề (React swap node), các selector này trả `null` → `return false` → `CLOSE_UNVERIFIED` → `'preview-pending'` → **dừng F1 + giữ khách**, dù private reply đã gửi xong (`messageId` đã có).
+Ngoài ra `closeConfirmedPreview` gọi `waitPreviewIdentity()` trước khi đóng: sau khi gửi private reply, hội thoại có thể chuyển COMMENT → INBOX, `customerStatus()` trả `ROW_CONFLICT/NAV_CONFLICT` → `false` → dừng, dù việc đóng khung chẳng cần biết khách nữa.
+
+---
+
+## 3. Đã sửa gì trong `Chia-mess-2.0.28.user.js`
+
+1. **Mọi nhánh `preview-pending` đều có mã lý do trong console** (`previewStopped()`):
+   `NAME_UNVERIFIED`, `COMMENT_HELD`, `SLASH_PENDING`, `RECHECK_PENDING`, `API_PENDING_AFTER_CLICK`, `SLASH_NOT_SENT`, `CLOSE_UNVERIFIED`, `PREVIEW-CLOSE`.
+   → Lần sau gặp lỗi, dòng `[Pancake Auto] PREVIEW-STOP <MÃ>` nói đúng nguyên nhân.
+2. **Đóng khung preview chịu lỗi** (`closePreviewPanel()`): chờ modal tự đóng (400ms) → bấm X (10 selector + fallback khớp đúng `PREVIEW_CLOSE_PATH`) → `Escape` → click mask, 3 vòng; nút X phải thuộc **đúng modal preview** (không bấm nhầm modal tag/filter).
+3. **API đã trả `id` = đã gửi.** Không còn lấy “đổi khách / thiếu nút X” làm lý do giữ khách:
+   `closeConfirmedPreview(..., {skipIdentity:true})`; nếu vẫn không đóng được thì trả `'close-unverified'` → dừng F1 để bạn đóng tay nhưng **không giữ khách**, không đánh dấu skip, bật F1 lại là chạy tiếp.
+4. **Không treo cả phiên vì một comment**: khi bật lại F1 (và không còn khung preview mở) script tự dọn
+   – `heldComments` quá `HOLD_TTL_MS` (5 phút) + hold “mồ côi”;
+   – `unresolvedPreviewAttempts` quá `STALE_ATTEMPT_MS` (90s).
+5. **Chưa gửi gì thì không cần tắt F1**: `NAME_UNVERIFIED` trước đây tắt cả lượt bắt, giờ chỉ bỏ comment đó (nhớ skip key) và chạy tiếp.
+6. **“Preview đang mở sẵn”** chỉ tính khi đúng khung preview đang hiển thị (trước đây chỉ cần tồn tại `svg.close-icon` ở bất kỳ đâu là bỏ comment).
+7. **Keep-alive worker**: tạo 1 lần/phiên, nhớ CSP chặn, dự phòng `setInterval(1s)` → hết spam log CSP.
+8. Sửa bug nhỏ: khi clone xong, code xoá `heldComments` bằng `attempt.key` (JSON) thay vì `commentId` → hold bị rò.
+
+### Test
+`jsdom` harness (14 assert, tất cả PASS): boot không lỗi; phát hiện panel mở/đóng; không bấm nhầm nút X của modal khác; bỏ qua modal còn trong DOM nhưng `display:none`; đóng được bằng X **và** bằng Esc khi thiếu X; TTL hold/attempt; không giải phóng khoá khi preview còn mở.
+
+---
+
+## 4. Cách dùng & cách đọc log
+
+- Cài đè `Chia-mess-2.0.28.user.js` (version 2.0.28), **tắt các script Pancake khác** (script đã tự `destroy()` instance cũ).
+- Khi có sự cố, tìm trong console:
+  - `[Pancake Auto] PREVIEW-STOP <MÃ>` → nguyên nhân dừng.
+  - `[Pancake Auto] PREVIEW-CLOSE` → đã gửi OK nhưng khung chưa đóng.
+  - `[Pancake Auto] Giải phóng ... / Bỏ giữ ...` → script tự mở khoá khi bật lại F1.
+- Bỏ qua: dòng CSP `worker from 'blob:'`, `avatar ... 404`, `need fix color/text`, `Transaction committed!`.
+
+---
+
+# Vòng 2 — sau khi chạy 2.0.28 (log 13:46 → 15:29)
+
+## Kết quả: lỗi dừng “Bắt cmt” đã hết
+Trong ~1h45 log chỉ có **đúng một** dòng
+```
+[Pancake Auto] PREVIEW-STOP NAME_UNVERIFIED · page=694078980461601 customer=40914414444869851 nameOk=false
+    → chưa gửi gì, bỏ comment này và chạy tiếp (không tắt F1).
+```
+và **không còn dòng `DỪNG sau comment` nào** → nhánh dừng im lặng đã được thay bằng “bỏ 1 comment, chạy tiếp”.
+
+## Nhóm lỗi mới lộ ra: THẺ (tag), không phải CMT
+```
+Flow 149: mess lỗi (Thẻ vừa chọn đã bị gỡ hoặc hoàn tác.) -> bỏ chat, F1 tiếp.
+Flow 151: mess lỗi (Tên thẻ không duy nhất: 25/12. Kiểm tra lại trên Pancake.) -> bỏ chat, F1 tiếp.
+Flow 152 F3 lỗi: Error: Tên thẻ không duy nhất: 25/12 ...
+Flow 153/154/155/164/165/166 F3 lỗi: Error: F3 thiếu thông tin page và khách.
+Flow 158: mess lỗi (Thẻ vừa chọn đã bị gỡ hoặc hoàn tác.)
+Flow 163: mess lỗi (Tên thẻ không duy nhất: 25/12)
+```
+| Lỗi | Nguyên nhân thật | Vì sao “liên tục” |
+|---|---|---|
+| `Tên thẻ không duy nhất: 25/12` | `uniqueTag()` ném lỗi khi `settings.tags` có **≥2 thẻ cùng tên**. Hôm đó là 25/12 → thẻ ngày bị tạo trùng 2 lần trên Pancake | Thẻ 24/25 là **bắt buộc** cho mọi chat ⇒ **mọi** hội thoại đều chết ngay ở bước thẻ |
+| `Thẻ vừa chọn đã bị gỡ hoặc hoàn tác.` | `tagState()` ném lỗi ngay ở nhịp render đầu tiên mà redux `selectedTags` **thiếu tạm thời** id vừa gắn (server đồng bộ lại) | Mỗi lần redux nháy là mất một khách |
+| `F3 thiếu thông tin page và khách.` | `snapshotPhoneTarget(getOpenedConversationItem())` trả `null` (list đang render lại / chưa chọn hội thoại) rồi `throw new Error(...)` | Bấm F3 lúc list chưa ổn là lỗi có stack, lặp lại mỗi lần bấm |
+
+Các dòng còn lại trong log **không phải lỗi**: `Connecting to 'wss://edge-chat.facebook.com/chat...' violates connect-src` (socket của Pancake, CSP report-only), `sendInbox: Missing last_customer_interactive_at` (cảnh báo nội bộ app), `found_in_cache / resolve at index / store_global_id` (app tra global id), `avatar ... 404`, `need fix color/text`.
+
+## Đã sửa trong 2.0.29 (cùng file `Chia-mess-2.0.28.user.js`, `@version 2.0.29`)
+1. **Thẻ trùng tên không còn giết cả chat**: `uniqueTag()` chọn theo thứ tự ưu tiên (thẻ đang gắn → thẻ còn sống → vị trí 23/24 trong `settings.tags`) và cảnh báo **một lần/phiên**: `TAG-DUP · có 2 thẻ cùng tên "25/12" (id: …) → dùng id …`.
+2. **Bấm đúng ô thẻ 24/25**: `tagButton()` dùng **vị trí** trên thanh `#listShowTags` (không so tên), nên 2 nút trùng tên không còn làm ném `Có nhiều nút trùng tên thẻ`.
+3. **Lấy id thật sau khi bấm**: nếu app gắn bản “sinh đôi” cùng tên, script nhận id thật, đổi khoá `want/owner/pair` rồi đi tiếp (log `TAG-DUP · thẻ "25/12" được gắn id …`), thay vì treo tới hết giờ.
+4. **Tha “nháy thiếu” thẻ**: `tagState()` chỉ báo `Thẻ vừa chọn đã bị gỡ hoặc hoàn tác` khi thẻ thiếu **liên tục** quá `TAG_MISSING_GRACE_MS` (1200ms). Thẻ thật sự bị gỡ vẫn bị chặn như cũ.
+5. **F3 có dự phòng**: nếu DOM chưa đọc được page/khách, lấy `selectedPageId + selectedFrom.id` từ `__pancakeReduxStore__`; nếu vẫn không có thì báo notice + `console.warn` **không ném Error có stack**.
+6. Chat đã có sẵn một thẻ cùng tên với 24/25 → dùng luôn id đó, **không gắn thêm** bản trùng thứ hai (tránh lệch số thẻ cuối lượt).
+
+### Test (jsdom)
+- `preview.js`: 13/13 PASS (đóng khung bằng X và bằng Esc, không bấm nhầm nút modal khác, bỏ qua modal `display:none`, TTL hold/attempt).
+- `tag.js`: 14/14 PASS (trùng tên không ném lỗi, ưu tiên id đang gắn, bỏ `is_deactive`, chọn đúng ô 23, tha nháy thiếu trong grace, quá grace vẫn báo gỡ, thẻ trở lại thì chạy tiếp).
+
+### Việc nên làm trên Pancake
+- **Xoá bớt 1 thẻ `25/12` bị trùng** (và các cặp thẻ ngày trùng khác). Script đã chịu được nhưng thẻ trùng vẫn làm báo cáo/thống kê của bạn lệch, và script chỉ cảnh báo 1 lần/phiên.
+- Thẻ 24/25 phải **ghim đúng vị trí 23/24** trên thanh thẻ; nếu đổi vị trí script sẽ báo `Vị trí thẻ 24/25 đã đổi…` (trừ khi thẻ trùng tên).
+
+---
+
+# Vòng 3 — 2.0.30: gắn thẻ kiểu "bấm là xong"
+
+Yêu cầu: **chỉ cần mỗi chat có thẻ 24, thẻ 25 và thẻ tên**. Không cần lớp kiểm tra chặt.
+
+`executeTaggingLenient()` (mặc định) thay cho `executeTaggingOnly()` ở cả 3 luồng (F1 mess, clone, F3):
+
+1. Chờ thanh thẻ có nút (tối đa 2,5s) → bấm **ô 24 và ô 25** của thanh thẻ `#listShowTags` (index 23, 24).
+   - Nếu thanh thẻ ngắn/không đủ ô: dự phòng bấm theo **tên thẻ ngày** `hôm nay` và `hôm qua` (định dạng `d/m`, vd `25/12`, `24/12`).
+   - Nút nào đã hiển thị trạng thái đã gắn (`aria-pressed`, `.active`, `.ellipse`) thì **không bấm** để khỏi bỏ thẻ.
+   - Nếu lỡ bấm vào thẻ đang gắn (số thẻ giảm) → **bấm lại ngay 1 lần** để khôi phục.
+2. Bấm **thẻ tên** = sale đang tới lượt (`peekNameTag()`), tìm trên thanh thẻ rồi trong dropdown.
+   - Chat đã có thẻ tên khác → không gắn thêm (tránh 2 sale).
+   - `twoTagsOnly` (đang bật "đẩy gốc") → chỉ 24/25, không gắn thẻ tên.
+3. **Không còn ném lỗi vì thẻ**: hết `Tên thẻ không duy nhất`, `Thẻ vừa chọn đã bị gỡ hoàn tác`, `Có nhiều nút trùng tên thẻ`, `Thẻ chưa đúng trước khi gửi /.`.
+   Chỉ dừng khi bấm Esc hoặc hội thoại **đã đổi khách** (để không gắn nhầm người).
+   Mọi bất thường chỉ là 1 dòng log `[Pancake Auto] TAG · …` rồi đi tiếp (vẫn gửi `/.`).
+4. Cuối lượt, nếu số thẻ **không tăng** → cảnh báo `TAG · không thấy thẻ nào được thêm ở chat này` để bạn biết thanh thẻ có vấn đề.
+5. Muốn quay lại bản kiểm tra chặt: đặt `CONFIG.TAG_STRICT = true` (đầu file) — code cũ vẫn còn nguyên.
+
+Test jsdom (`taglenient.js`, 11/11 PASS): bấm đúng ô 24, bỏ qua ô 25 đã gắn, bấm thẻ tên, `twoTagsOnly` không bấm tên, thanh thẻ ngắn thì dự phòng theo tên `25/12`, và **không ca nào ném lỗi**.
+
+---
+
+# Vòng 4 — 2.0.31: bỏ xác minh DOM cho thẻ + tối ưu nhiều cửa sổ
+
+## 1. Vì sao trước đây F3 lại đòi "xác minh đúng page và khách"
+Đúng như bạn nói: bản cũ xác minh **bằng thứ đang hiển thị trên DOM**:
+`assertOpenedNameStill()` → `customerStatus()` → cần `.selected-customer` + **một dòng** `.conversation-list-item.selected` có avatar
+`/api/v1/pages/<page>/avatar/<psid>` + ảnh `envelope.svg`. Chat không render (list đang ảo hoá/đang render lại, hoặc pane chi tiết chưa có) là **không xác minh được** → chặn F3.
+
+## 2. Đã bỏ hẳn (2.0.31)
+- F3 lấy page/khách theo thứ tự: **dòng chat đang chọn → `__pancakeReduxStore__` (selectedPageId + selectedFrom.id) → URL** (`<page>_<psid>`). Không có nhu cầu DOM.
+- Gắn thẻ **không bấm nút nữa** mà gọi đúng API app đang dùng (lấy từ HAR `batmesss.har`):
+  `POST /api/v1/pages/<page>/conversations/<page>_<psid>/toggle_tag`
+  body `multipart/form-data`: `tag_id`, `value=1`, `psid`, `tag[id]`, `tag[description]`, `tag[text]`, `tag[color]`, `tag[lighten_color]`, `tag[is_deactive]`
+  → response `{success:true, data:[...id]}`.
+  Vì vậy **chat không hiển thị vẫn gắn được thẻ**, và nhanh hơn nhiều (3 request ~0.3–0.5s thay vì chờ thanh thẻ + bấm + chờ redux).
+- Danh sách thẻ + id lấy từ `pages.currentSettings.tags` (hoặc `multiplePagesSettings[page]`), tên thẻ 24/25 lấy từ **chữ trên thanh thẻ**, không có thì dùng `d/m` hôm nay/hôm qua.
+- API lỗi (mạng/đổi endpoint) → tự quay lại **bấm nút** như cũ, và bản bấm nút cũng **không còn `assertOpenedNameStill`**.
+- `twoTagsOnly` (đang bật "đẩy gốc") vẫn chỉ gắn 24/25, không gắn thẻ tên.
+- F3 khi lấy mục tiêu từ store/URL thì **bỏ qua bước gửi `/.`** (vì ô nhập chỉ có khi chat đang mở) — thẻ vẫn gắn xong.
+
+## 3. Nhiều cửa sổ: chỗ nào làm chậm và đã sửa gì
+| Nguồn tải | Bản cũ | 2.0.31 |
+|---|---|---|
+| Nhịp quét nền (keep-alive worker) | **200ms/cửa sổ** → 4 cửa sổ = 20 lần quét DOM/giây | `BACKGROUND_TICK_MS = 800ms` + **lệch pha 0–400ms** mỗi cửa sổ |
+| MutationObserver danh sách chat | mỗi đợt mutation → quét toàn list ngay | **gộp 120ms** (`OBSERVER_DEBOUNCE_MS`) rồi quét 1 lần |
+| Quét dự phòng | `setInterval` 2000ms | `IDLE_SCAN_MS = 3000ms` |
+| Gắn thẻ | chờ thanh thẻ + bấm 2–3 nút + chờ redux | **3 request API**, không cần UI |
+| Trùng page giữa các cửa sổ | không biết | **BroadcastChannel** nhịp 5s/cửa sổ → cảnh báo "đang chạy cùng page" |
+
+### Cách chạy nhiều cửa sổ cho không chậm (khuyến nghị)
+1. **1 page = 1 cửa sổ**. Chạy 2 cửa sổ cùng page là 2 lần quét cùng một danh sách + dễ trùng khách. Script sẽ cảnh báo.
+2. **2–4 cửa sổ / 1 máy** với 2–4 page khác nhau (mỗi tab Pancake ngốn ~300–600MB RAM). Trên 4 thì chia thêm máy hoặc profile Chrome khác.
+3. Đặt **giãn cách khác nhau** cho từng cửa sổ: `sendWaitMs`, `clickDelayMs`, `tagGapMs` (vd 0 / 300 / 700) để request không dồn cùng một giây.
+4. Mở bằng **cửa sổ riêng** (không phải tab nền): tab bị ẩn bị Chrome bóp timer, dẫn tới "đứng im" rồi bung hàng loạt.
+5. Chỉ chạy **1 script Pancake** trong mỗi cửa sổ (script tự `destroy()` bản cũ khi nạp lại).
+6. Không bật keep-alive audio ở cửa sổ không dùng; chỉ cửa sổ đang chạy F1 mới cần.
+7. Theo dõi log để biết tải: `[Pancake Auto] TAG-API · <cid> +N thẻ`, `PREVIEW-API success … ms X` (X tăng dần = mạng/Pancake đang mệt).
+
+### Test (jsdom)
+`tagapi.js` 11/11 PASS: F3 lấy được mục tiêu từ store **khi DOM trống**; gọi đúng URL `toggle_tag`; gắn đủ 24 + 25 + thẻ tên; body có `psid`/`value=1`/`tag[text]`; bỏ qua thẻ đã gắn; API lỗi thì chuyển sang bấm nút mà không ném lỗi; `twoTagsOnly` chỉ 2 thẻ.
