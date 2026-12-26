@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.26-w200.127-nolock-quota
+// @version      1.93.12.28-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.26-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.28-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7331,11 +7331,17 @@
     if (_tot > 0 && _tot <= SMALL_BATCH_ACK_LIMIT_N) {
       return Math.max(ACK_HOLD_MIN_MS, Math.min(SMALL_BATCH_ACK_CEIL_MS, Math.round(v * 4)));
     }
-    /* [v1.93.12.25] ACK sập (p90 > 8s): giữ slot chờ đủ 6s là vô ích — lúc này ACK về trong
-     * hạn chờ chỉ ~10% số ca, còn lại đều no-ACK rồi đi kiểm chứng. Tuyên bố no-ACK sớm ở 3s để
-     * hàng đợi kiểm chứng bắt đầu sớm; ACK về muộn 3-6s vẫn được đường "ACK MUỘN" phân xử như cũ. */
-    if (v > 8000) return 3000;
-    return Math.max(ACK_HOLD_MIN_MS, Math.min(ACK_HOLD_CEIL_MS, Math.round(v * 3)));
+    /* [v1.93.12.28] TRÁNH rơi vào kiểm chứng thay vì xử lý trong kiểm chứng: hạn chờ phải
+     * bám nhịp ACK thật đo được (p90) chứ không tuyên bố mất ACK sớm. Số đo hai lô lớn:
+     * phần lớn ca no-ACK không phải mất tin — ACK vẫn về sau đó vài giây (lô 13:50:
+     * 7.676 ACK muộn được phân xử so với 8.586 ca no-ACK). Hạn chờ bị ghim ở trần 6s (bản
+     * trước .28) hoặc bị rút còn 3s khi p90>8s (bản .25) đều đẩy các ca ACK-muộn này vào
+     * kiểm chứng. Nay: hạn chờ = clamp(p90 x 1,2, 3000, 10000) — ACK về đúng nhịp quen
+     * thuộc thì tính timely và không vào kiểm chứng; chỉ ca thật sự im lặng mới rơi vào
+     * đó. Đường bắn-nhả nhả lane ngay lúc publish nên hạn dài không chặn tốc độ phát;
+     * đường chờ-ACK giữ slot lâu hơn chính là backpressure đúng lúc kênh nghẽn. Cửa sổ
+     * nghe vẫn phủ tới 12s nên ACK về 10-12s vẫn được phân xử mà không tốn lượt đọc. */
+    return Math.max(3000, Math.min(10000, Math.round(v * 1.2)));
   }
   function sockAckP90() {
     if (ackLatRing.length < 20) return 3000; // chưa đủ mẫu ⇒ 3s (≈2× ACK TB đã đo)
