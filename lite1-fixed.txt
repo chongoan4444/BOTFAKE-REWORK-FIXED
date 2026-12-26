@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.22-w200.127-nolock-quota
+// @version      1.93.12.23-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.22-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.23-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5726,6 +5726,11 @@
        * (đo ở log 15:57: 14 ca chỉ có 1 dòng ⚠, giữ tới watchdog ~16s) thay vì chốt ❌/đi Ext
        * đúng luật. Map.set là idempotent — trùng với onRejected của đường bắn-nhả là vô hại. */
       if (raw && raw.kind === 'rejected') { try { noteFbRejected(conv.id, 'Socket ACK rejected = FB từ chối nhận tin'); } catch (eNfr) { /* ignore */ } }
+      /* [v1.93.12.23] Mốc bằng chứng socket sống của page — pickBestDirectOrder dùng để
+       * giữ socket-first sau khi entry bị reconnect giữa lô (xem sockReady). */
+      if (raw && (raw.kind === 'ok' || raw.kind === 'photo_failed_text_ok')) {
+        try { lastSocketOkAt[pageId] = Date.now(); } catch (eLOk) { /* ignore */ }
+      }
       if (photo) {
         ctx.nonReusableFbId = null;
         ctx.nonReusableFbIds = null;
@@ -8598,7 +8603,31 @@
     // Ở lô nhỏ (<=20 tin): chỉ ưu tiên Socket khi Socket của page ĐÃ ẤM SẴN (isPageSocketReady);
     // nếu Socket đang phải khởi tạo từ đầu (socketWarmPromises), bắn ngay qua Extension (~0.8s)
     // để không phải đứng đợi getBusinessWSContext + sendInitMessages (~3s).
-    const sockReady = isPageSocketReady(pageId) || (!isSmallBatch && !!(pageId && socketWarmPromises[pageId]));
+    /* [v1.93.12.23] sockReady theo BẰNG CHỨNG SỐNG, không chỉ cờ "synced":
+     *  - isPageSocketReady (đủ chuẩn sync) — như cũ;
+     *  - socket của page VỪA về ACK ok (≤10 phút) — socket đang sống thật, dù entry vừa bị
+     *    app xoá/đổi lúc reconnect giữa lô (lô 09:18: 1730 ca Ext-trước oan vì cờ synced
+     *    không lật lại kịp trong khi đường bù socket vẫn ACK ok 654 ca);
+     *  - entry SOCKETS[pid] đã có instance (lô lớn): chọn socket trước, socketPublishSend
+     *    TỰ chờ sync ≤2,5s trước khi publish nên không bắn vào socket chưa subscribe.
+     * Entry bị mất hẳn giữa lô ⇒ tự khởi động lại socket (startSocketWarm, tối đa 1 lần/5s/page)
+     * thay vì Ext-trước tới cuối lô. Lô nhỏ ≤20 giữ luật cũ (chỉ socket-first khi đã ấm/chứng minh). */
+    const _sockEntry = (() => {
+      try {
+        const hh = window.__MqttHelper__;
+        const ss = hh && hh.SOCKETS && pageId ? hh.SOCKETS[pageId] : null;
+        return ss && ss.instance ? ss : null;
+      } catch (eSE) { return null; }
+    })();
+    const sockProvenOk = !!(pageId && lastSocketOkAt[pageId] && (Date.now() - lastSocketOkAt[pageId] < 600000));
+    const sockReady = isPageSocketReady(pageId) || sockProvenOk
+      || (!isSmallBatch && (!!_sockEntry || !!(pageId && socketWarmPromises[pageId])));
+    if (!sockReady && pageId && !socketWarmPromises[pageId]) {
+      const _nowK = Date.now();
+      if (!socketWarmKickAt[pageId] || (_nowK - socketWarmKickAt[pageId] >= 5000)) {
+        try { socketWarmKickAt[pageId] = _nowK; startSocketWarm(pageId); } catch (eKW) { /* ignore */ }
+      }
+    }
     const hasRealGid = !!(ctx && ctx.gid && !ctx.gidFromPsid);
     if (!sockReady) socketPickDiag.notReady++;
     else if (!hasRealGid) socketPickDiag.noGid++;
@@ -9798,6 +9827,8 @@
   // phải trả phí kết nối + đồng bộ thread map ~10s (initSocket). Làm nóng ngay lúc bắn lô —
   // chạy song song các bắn API — nên khi nào cần bù Socket thì chỉ còn ~1–2s của sendMessage.
   const socketWarmPromises = {}; // pageId → Promise kết nối socket (đang chạy dở)
+  const lastSocketOkAt = {}; // pageId → mốc ACK socket-ok gần nhất (bằng chứng socket ĐANG SỐNG — xem pickBestDirectOrder)
+  const socketWarmKickAt = {}; // pageId → mốc lần cuối tự khởi động lại socket từ pickBestDirectOrder (chống spam initSocket)
   const batchGidFetchedPages = {}; // pageId → BATCH_GET_GLOBAL_ID (@897543) đã THÀNH CÔNG trong phiên
   const batchGidPromises = {}; // pageId → Promise BATCH_GET_GLOBAL_ID đang chạy
 
@@ -9912,6 +9943,38 @@
     }
   }
 
+  /* [v1.93.12.23] Khởi động socket cho 1 page nếu CHƯA có warm đang chạy. Tách từ
+   * warmUpSockets để pickBestDirectOrder/waitSocketsReadyForSend tự khởi động lại khi
+   * entry socket bị mất giữa lô (app scheduleReconnect xoá SOCKETS[pid] rồi init lại
+   * — lúc đó warm promise cũ đã bị xoá, các ca sau cứ Ext-trước mãi dù socket khoẻ lại).
+   * Lô 09:18: 1730/1987 ca được chọn Ext-trước vì sockReady=false suốt lô trong khi
+   * socket vẫn publish + về ACK bình thường ở đường bù. */
+  function startSocketWarm(pid) {
+    const pageId = String(pid || '');
+    if (!pageId || socketWarmPromises[pageId]) return null;
+    const h = window.__MqttHelper__;
+    if (!h || typeof h.initSocket !== 'function') return null;
+    const promise = Promise.resolve()
+      .then(() => h.initSocket(pageId))
+      .then(async (res) => {
+        await waitForSocketSynced(h, pageId, 2500);
+        delete socketWarmPromises[pageId];
+        syncSocketMappingsToCache(h, pageId);
+        try {
+          if (h.SOCKETS && h.SOCKETS[pageId]) {
+            h.SOCKETS[pageId].maxLoadThreadCount = Math.max(h.SOCKETS[pageId].maxLoadThreadCount || 0, 5000);
+          }
+          if (typeof h.wakingUpLoadThread === 'function' && h.SOCKETS && h.SOCKETS[pageId] && isSocketSynced(h.SOCKETS[pageId])) {
+            h.wakingUpLoadThread(pageId);
+          }
+        } catch (e2) { /* ignore */ }
+        return res;
+      })
+      .catch(() => { delete socketWarmPromises[pageId]; return null; });
+    socketWarmPromises[pageId] = promise;
+    return promise;
+  }
+
   function warmUpSockets(targets, opts) {
     try {
       preloadPersistentGlobalIds();
@@ -9943,25 +10006,7 @@
         } catch (e0) { /* ignore */ }
         // KHÔNG dựa vào sock.instance để bỏ qua: socket chết mà instance vẫn còn thì bắn là thua.
         // initSocket của app TỰ trả về ngay khi kết nối còn đang chạy (guard isRunning()) — gọi là đủ.
-        if (socketWarmPromises[pid]) return; // đang kết nối dở — khỏi làm trùng
-        socketWarmPromises[pid] = Promise.resolve()
-          .then(() => h.initSocket(pid))
-          .then(async (res) => {
-            await waitForSocketSynced(h, pid, 2500);
-            delete socketWarmPromises[pid];
-            syncSocketMappingsToCache(h, pid);
-            // Chủ động kích hoạt cuộn tải trước threadMappingStoreV2 ở nền sau khi socket đã subscribe /ls_resp
-            try {
-              if (h.SOCKETS && h.SOCKETS[pid]) {
-                h.SOCKETS[pid].maxLoadThreadCount = Math.max(h.SOCKETS[pid].maxLoadThreadCount || 0, 5000);
-              }
-              if (typeof h.wakingUpLoadThread === 'function' && h.SOCKETS && h.SOCKETS[pid] && isSocketSynced(h.SOCKETS[pid])) {
-                h.wakingUpLoadThread(pid);
-              }
-            } catch (e2) { /* ignore */ }
-            return res;
-          })
-          .catch(() => { delete socketWarmPromises[pid]; return null; });
+        startSocketWarm(pid);
       });
     } catch (e) { /* ignore */ }
   }
@@ -9989,6 +10034,22 @@
       if (pid && !seen[pid]) { seen[pid] = true; pages.push(pid); }
     });
     if (!pages.length) return { waited: 0, ready: 0, pages: 0 };
+    /* [v1.93.12.23] Tự khởi động socket cho page còn thiếu (warmUpSockets có thể đã chạy
+     * khi helper chưa sẵn sàng) + in shape thật của entry để chẩn đoán sockReady. */
+    pages.forEach((pid) => {
+      if (!socketWarmPromises[pid] && !isPageSocketReady(pid)) {
+        try { startSocketWarm(pid); } catch (eSW) { /* ignore */ }
+      }
+      try {
+        const hh = window.__MqttHelper__;
+        const ss = hh && hh.SOCKETS ? hh.SOCKETS[pid] : null;
+        const age = ss && typeof ss.connectAt === 'number' ? (Date.now() - ss.connectAt) : -1;
+        logLine('🔌 Socket ' + pid + ': entry=' + (ss ? 1 : 0) + ' instance=' + (ss && ss.instance ? 1 : 0)
+          + ' requestId=' + (ss && typeof ss.requestId === 'number' ? ss.requestId : '?')
+          + ' connectAtAge=' + age + 'ms synced=' + (isPageSocketReady(pid) ? 1 : 0)
+          + ' warm=' + (socketWarmPromises[pid] ? 1 : 0) + ' initSocket=' + (hh && typeof hh.initSocket === 'function' ? 'fn' : '?'));
+      } catch (eSD) { /* ignore */ }
+    });
     const pending = pages.filter((pid) => !isPageSocketReady(pid));
     if (!pending.length) return { waited: 0, ready: pages.length, pages: pages.length };
     const t0 = Date.now();
