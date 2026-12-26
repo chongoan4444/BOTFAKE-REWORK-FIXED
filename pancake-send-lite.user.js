@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.31-safe-api-liveclip-fast-quota
+// @version      1.93.12.30-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.31-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.30-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -10491,20 +10491,8 @@
      * đọc ở +1,5 s gần như chắc chắn thấy "chưa có" ⇒ verdict 'unknown' ⇒ ⚠ oan, dù tin đã
      * tới. Đo trên lô nhỏ: 1 500 ms là mốc SỚM HƠN cả thời gian ACK p50 (2 213 ms). */
     const _vTot = (batchStats && batchStats.total) || 0;
-    let verifyDelay = _vTot > SMALL_BATCH_ACK_LIMIT ? 3000
+    const verifyDelay = _vTot > SMALL_BATCH_ACK_LIMIT ? 3000
       : (_vTot > 50 ? 4000 : 7000);
-    /* [v1.93.12.27] Rải đợt bắt đầu kiểm chứng khi mất ACK hàng loạt — đây là đoạn lag máy
-     * người dùng thấy rõ nhất. No-ACK hết hạn chờ theo từng đợt sóng (đợt publish nào hết
-     * hạn đợt đó) và tất cả cùng chờ đúng verifyDelay rồi đồng loạt xả fetch qua
-     * ctxFetchLane dùng chung với đường chuẩn bị gửi -> giật cục. Nay cộng thêm độ trễ
-     * tỉ lệ với số ca đang chờ kiểm chứng (counter O(1) verifyPendingCount.sock, tối đa
-     * +8s + jitter 0-1s): khoẻ (<200 ca chờ) không đổi chút nào; lúc lũ thì đợt bắt đầu
-     * được rải đều ra. Kết luận vắng mặt vẫn thuộc cổng proof (mốc sentAt+14s) nên trễ
-     * thêm vài giây ở đầu không đổi phán xử, chỉ đổi nhịp tải. */
-    try {
-      const _vp = verifyPendingCount.sock || 0;
-      if (_vp > 200) verifyDelay += Math.min(8000, (_vp - 200) * 2) + Math.floor(Math.random() * 1000);
-    } catch (eJ27) { /* ignore */ }
     const __sockVerifyBody = async () => {
       try {
         if (myRun !== runSeq) return; // đã sang lượt mới — giữ nguyên ⚠ lượt cũ, không bắn lẫn
@@ -10545,12 +10533,7 @@
          * proof. Mỗi lần đọc thừa x ~13k ca no-ACK tranh ctxFetchLane với chính đường chuẩn bị gửi
          * (đó là lý do cổng wave chờ 15-19s giữa lô 12:04). ACK khoẻ giữ nguyên 4 lần như cũ. */
         const _ackStress = _vTot > 2000 && sockAckP90() > 6000;
-        /* [v1.93.12.27] Cực đoan (ACK sập + >2000 ca đang chờ kiểm chứng): đọc lịch sử 1 lần.
-         * Lần đọc chỉ để lật ✅ sớm — bằng chứng vắng mặt/có-tin đều do cổng proof phán
-         * (kể cả 'yes' ở lần dò muộn). Ở lô 13:50 toàn bộ các đường đọc chỉ cứu được 100 ca;
-         * cắt lần đọc 2 trong lúc lũ để nhường lane fetch cho đường gửi. */
-        const _ackExtreme = _ackStress && (verifyPendingCount.sock || 0) > 2000;
-        const maxReads = _ackExtreme ? 1 : (_ackStress ? 2 : ((batchStats && batchStats.total > 50) ? 4 : 3));
+        const maxReads = _ackStress ? 2 : ((batchStats && batchStats.total > 50) ? 4 : 3);
         /* [v1.92.38] Chạy CỔNG CHỨNG MINH VẮNG MẶT song song với các lần đọc lịch sử.
          * Trước đây cổng chỉ được gọi SAU khi đọc xong (lô >50: đọc 4 lần tới mốc +15 s ⇒ cứu
          * xong ~+19 s). Cổng bắt buộc phải chờ mốc gửi +10 s nên chạy song song thì kết quả về
