@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.27-safe-api-liveclip-fast-quota
+// @version      1.93.12.28-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.27-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.28-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5034,13 +5034,15 @@
          * rồi chốt ⚠ ⇒ vào bảng TỔNG HỢP.
          * NAY: FB đã trả lời dứt khoát thì chốt ❌ ngay, KHÔNG vào bảng TỔNG HỢP.
          * Không thêm một lệnh gửi nào — đây là BỎ lần thử vô ích. */
-        if (isFbRejected(conv.id) && !ctx.apiRejected551) {
-          fbRejectStats.blockedBu = (fbRejectStats.blockedBu || 0) + 1;
-          return {
-            ok: false, sent: false, recipientUnavailable: true, fbRejected: true,
-            error: 'Socket: FB đã báo KHÔNG NHẬN ĐƯỢC (ACK rejected) — không thử lần 2',
-          };
-        }
+        /* [v1.93.12.24] BỎ chốt recipientUnavailable tại cổng này. Gốc sót 40/500:
+         * settle đã ghi sổ noteFbRejected() cho CHÍNH lần reject này ngay đầu hàm ⇒
+         * isFbRejected() luôn đúng ⇒ mọi ca socket-rejected bị chốt ❌ tại đây — không
+         * thử lại Socket lần 2, không thử Ext/API. Nhưng frame
+         * markOptimisticMessageFailed không nói thuộc tin nào (xem khối rejected cuối
+         * hàm) ⇒ đây là SUY LUẬN, không phải bằng chứng khách chết. Nay: bắn lại
+         * Socket đúng 1 lần (đoạn dưới); vẫn bị từ chối ⇒ trả ambiguous để cổng chứng
+         * minh vắng mặt + chuỗi bù Ext→API quyết định. Khách chết thật vẫn bị chốt ❌
+         * bởi Ext 1545041 / API #551 — hai kênh có attribution rõ ràng. */
 
         await sleepUntil(Date.now() + 220 + Math.floor(Math.random() * 130), 'delivered'); // [v1.92.9] đã giao thì thức ngay
         if (state.stopRequested) return { ok: false, sent: false, error: 'Đã dừng' };
@@ -5131,9 +5133,11 @@
           // phán đoán, không phải bằng chứng "chưa gửi". Cổng chứng minh vắng mặt sẽ quyết định
           // trước khi bắn lần 2 (xem proveAbsentBeforeBu) — đây là nguồn lặp của bản cũ.
           ambiguous: true,
-          recipientUnavailable: isConfirmedUnavailable,
+          // [v1.93.12.24] Chỉ khi API đã trả #551 (ctx.apiRejected551) mới đủ bằng chứng
+          // chốt khách chết từ đường socket; còn lại giữ ambiguous để Ext/API kiểm chứng.
+          recipientUnavailable: isConfirmedUnavailable && !!(ctx && ctx.apiRejected551),
           error: isConfirmedUnavailable
-            ? 'Socket: FB từ chối nhận tin (khách hiện không có mặt / đã khóa nick)'
+            ? 'Socket: FB từ chối nhận tin (đã thử lại — chưa kết luận khách chết)'
             : 'Socket: server báo gửi thất bại',
         };
       }
@@ -5238,6 +5242,7 @@
           if (res && res.deferredToSocketRetry && myRun === runSeq && !state.stopRequested) {
             // [v1.92.19] khôi phục "bắn lại Socket 1 lần" cho đường bắn-nhả (xem chú thích đầu khối)
             releaseOutbound(conv.id);
+            const hasExt1545 = !!(window.__ExtensionAdapter__ && typeof window.__ExtensionAdapter__.send === 'function'); // [v1.93.12.24] phải ở ĐÂY: cả khối deferred dùng (nhánh ngân-sách-còn-mở ở cuối khối cũng dùng)
             // [v1.92.26] NGÂN SÁCH THỬ LẠI (xem sockRetryBudgetAllows): lô 10:04 thử lại 861
             // lần, cứu 0 (ACK rejected 1 722 = 861 x 2) — tức 27% lưu lượng socket là vô ích.
             // Đã đo đủ thì chốt ❌ ngay, ghi rõ lý do, KHÔNG bắn thêm lệnh chắc chắn hỏng.
@@ -5249,7 +5254,7 @@
                * kết luận "chat này không gửi được". FB vừa TỪ CHỐI ĐỨT KHOÁT ⇒ chưa có tin nào
                * được gửi ⇒ thử Extension là AN TOÀN (không thể trùng). Log 16:11: 3 311 ca bị
                * chốt ❌ ở đúng nhánh này trong khi làn Ext trống hoàn toàn. */
-              const hasExt1545 = !!(window.__ExtensionAdapter__ && typeof window.__ExtensionAdapter__.send === 'function');
+              // [v1.93.12.24] hasExt1545 khai báo ở đầu khối deferred (ngay dưới releaseOutbound) — bản cũ khai trong khối ngân-sách-đóng khiến nhánh ngân-sách-còn-mở tham chiếu biến ngoài phạm vi ⇒ ReferenceError ⇒ ca kẹt ⚠, mất lượt thử Ext.
               if (hasExt1545 && extFallback1545Allowed()) {
                 /* [v1.92.66] Dùng `noteExt1545Attempt()` (đếm + đóng phanh cứng khi đủ mẫu).
                  * Bản cũ chỉ `tried++` rồi KHÔNG kiểm ngưỡng ở đây ⇒ nếu `.then` của chuỗi bù
@@ -5278,6 +5283,12 @@
                  * Ca CHƯA từng bị FB từ chối (chỉ hết ngân sách dò Ext) vẫn giữ ⚠ như cũ —
                  * đó là "máy không biết", không phải "khách chặn". */
                 if (isFbRejected(conv.id)) {
+                  /* [v1.93.12.24] isFbRejected() luôn đúng với ca socket-reject (settle ghi sổ ngay đầu hàm) ⇒ chốt ❌ tại đây là chốt bằng suy luận. Đổi: thử API lần cuối qua chuỗi bù (có cổng chứng minh vắng mặt); API #551 mới chốt khách chết thật. */
+                  if (!state.stopRequested) {
+                    scheduleBuRetry(conv, text, photo, nm, 'Socket: FB từ chối (ngân sách dò Ext đóng)', ['socket', 'ext'], { ambiguous: true, via: 'socket', sentAt: (ctx && ctx.firstRejectedAt) || Date.now() });
+                    logFailGrouped(nm, 'Socket: FB từ chối · ngân sách dò Ext đóng — thử API lần cuối (tin chưa đi nên không thể trùng)', '🔁', conv.id);
+                    return;
+                  }
                   fbRejectStats.blockedBu = (fbRejectStats.blockedBu || 0) + 1;
                   trackStatus(conv.id, 'fail');
                   logFailGrouped(nm, 'FB đã báo KHÔNG NHẬN ĐƯỢC (Socket ACK rejected) ⇒ chốt ❌, KHÔNG vào bảng TỔNG HỢP', '🚫', conv.id);
@@ -5297,6 +5308,12 @@
                  * ở làn Ext/API ⇒ THÀNH 2 TIN (một của script, một của người dùng). Giữ khoá là
                  * đúng: nó không chặn việc TỰ GỬI LẠI (người dùng bấm trong Pancake, không qua
                  * `acquireOutbound`), chỉ chặn script tự bắn chồng. */
+                return;
+              }
+              /* [v1.93.12.24] Không có Extension không phải hết đường — còn API làm lần thử cuối trong chuỗi bù trước khi chốt. */
+              if (!state.stopRequested) {
+                scheduleBuRetry(conv, text, photo, nm, 'Socket: FB từ chối lần 1 (ngân sách thử lại Socket đã đóng)', ['socket', 'ext'], { ambiguous: true, via: 'socket', sentAt: (ctx && ctx.firstRejectedAt) || Date.now() });
+                logFailGrouped(nm, 'Socket: FB từ chối lần 1 · không có Extension — thử API lần cuối (tin chưa đi nên không thể trùng)', '🔁', conv.id);
                 return;
               }
               trackStatus(conv.id, 'fail');
@@ -5359,6 +5376,12 @@
             /* [v1.93.12.21] Rơi xuống đây vì ngân sách Ext đang đóng ⇒ tính 1 ca bỏ qua cho
              * đường dò lại — trước đây sinceProbe không tăng nên cầu dao không tự mở lại. */
             else if (hasExt1545 && !conv.__extFallback1545 && !extFallback1545Allowed()) noteExt1545Skipped();
+            /* [v1.93.12.24] Rơi xuống đây = Ext đã thử (hoặc ngân sách dò đóng / không có Ext) mà vẫn chưa có kết luận khách chết ⇒ còn API làm lần thử cuối, thay vì chốt ❌ bằng suy luận socket. */
+            if (!state.stopRequested) {
+              scheduleBuRetry(conv, text, photo, nm, 'Socket: FB từ chối lần 1 (không thử lại Socket)', ['socket', 'ext'], { ambiguous: true, via: 'socket', sentAt: (ctx && ctx.firstRejectedAt) || Date.now() });
+              logFailGrouped(nm, 'Socket: FB từ chối lần 1 — thử API lần cuối (tin chưa đi nên không thể trùng)', '🔁', conv.id);
+              return;
+            }
             trackStatus(conv.id, 'fail');
             logFailGrouped(nm, 'Socket: FB từ chối lần 1 — không bắn lại Socket (0/N cứu được ở mọi lô đã đo)'
               + (hasExt1545 ? ' · ngân sách dò Ext đang đóng' : ' · không có Extension')
@@ -9391,7 +9414,7 @@
   /* [v1.93.2] `claimedUnverified` = số ca Extension báo success nhưng CHƯA có bằng chứng tin đã
    * tới (trước đây những ca này được đánh ✅ ngay). `notFound` = đã đọc lại lịch sử hết lượt mà
    * KHÔNG thấy tin ⇒ chốt ❌. `unknown` = không đọc được lịch sử ⇒ giữ ⚠ + tự gửi lại (không chốt oan). */
-  const extTimeoutStats = { timeout: 0, skipped: 0, found: 0, notFound: 0, unknown: 0, claimedUnverified: 0, claimedDenied: 0, fbRetry2: 0 }; // theo lượt — in ở dòng TỔNG HỢP
+  const extTimeoutStats = { timeout: 0, skipped: 0, found: 0, notFound: 0, unknown: 0, claimedUnverified: 0, claimedDenied: 0, claimedRetry: 0, timeoutRetry: 0, fbRetry2: 0 }; // theo lượt — in ở dòng TỔNG HỢP
   // [v1.93.10] fbRetry2 = extension trả canRetryUsingSocket + mã 1545012 = ĐÃ upload lại mà VẪN lỗi
   let bgWatchdogTimer = null;
   // ⚡ [FIX-5] Với bắn-nhả 192 slot, đuôi hàng đợi retry Socket/Ext có thể chờ >90s khi lô lớn.
@@ -9831,9 +9854,13 @@
     const triedCh = (tried || []).slice();
     const done = buRetryDone[conv.id] || (buRetryDone[conv.id] = []); // kênh ĐÃ bù trong lượt
     const hasExt = !!(window.__ExtensionAdapter__ && typeof window.__ExtensionAdapter__.send === 'function');
+    /* [v1.93.12.24] Thêm 'api' làm kênh CUỐI trong chuỗi bù: trước đây chuỗi bù chỉ có
+     * Ext/Socket — ca nào cả hai kênh đều lỗi (mà chưa có bằng chứng khách chết) bị chốt
+     * ❌ dù API chưa từng được thử. API trả lời dứt khoát (#551 = khách chết) và chỉ chạy
+     * ở cuối chuỗi nên không chậm đường chính. */
     let baseCandidates = (conv.type === 'comment')
-      ? ['ext']
-      : (hasExt ? ['ext', 'socket'] : ['socket']);
+      ? ['ext', 'api']
+      : (hasExt ? ['ext', 'socket', 'api'] : ['socket', 'api']);
     // [v1.92.36] Page đang bị đánh dấu ACK CHẾT mà vẫn còn Extension ⇒ bù bằng Ext (có câu trả lời
     // dứt khoát trong 1–3 s) thay vì bắn Socket rồi chờ hết hạn ACK ~5 s để rồi vẫn "không rõ".
     // Lô 90 chat 15:44: ca Nguyễn Quỳnh mất 5 s đúng vì lý do này. Không đổi số lệnh gửi.
@@ -9884,7 +9911,7 @@
     const delay = hadDirectFail ? (150 + Math.min(buRetrySeq++, 6) * BU_SPREAD_MS) : BU_RETRY_EXT_MS;
     // [v1.92.34] Gộp theo lý do như mọi dòng khác (lô 13:38 in 23 dòng ⏳ gần trùng nhau).
     logFailGrouped(name, why + ' — đang bù'
-      + (remaining.length > 1 ? ' (Socket/Extension)' : (' qua ' + (remaining[0] === 'ext' ? 'Extension' : 'Socket'))) + '…', '⏳', conv.id);
+      + (remaining.length > 1 ? ' (các kênh còn lại)' : (' qua ' + (remaining[0] === 'ext' ? 'Extension' : (remaining[0] === 'api' ? 'API' : 'Socket')))) + '…', '⏳', conv.id);
     buRetryTimer[conv.id] = bgClock.after(delay, () => {
       buRetryTimer[conv.id] = null;
       if (myRun !== runSeq) return; // có lượt gửi mới — bù của lượt cũ bỏ (tránh gửi lẫn 2 lượt)
@@ -9919,7 +9946,9 @@
         done.push(ch);
         const r = (ch === 'ext')
           ? await sendViaExtension(conv, text, photo, buCtx)
-          : await sendViaSocket(conv, text, photo, buCtx);
+          : (ch === 'api')
+            ? await sendViaApi(conv, text, photo, buCtx) // [v1.93.12.24] kênh cuối của chuỗi bù
+            : await sendViaSocket(conv, text, photo, buCtx);
         return { ch, r };
       }).then((out) => {
         if (out && out.delivered) return; // đã hủy bù vì tin đến nơi / đã chốt cuối — không chốt lỗi
@@ -9940,7 +9969,7 @@
           buStats.ok++;
           buStats.byWhy[buWhyBucket(why)] = (buStats.byWhy[buWhyBucket(why)] || 0) + 1;
           // [v1.92.52] noAudit = true: markDelivered() ngay trên đã ghi ✅ vào sổ cho cùng lần gửi này.
-          logFailGrouped(name, 'bù THÀNH CÔNG qua ' + (ch === 'ext' ? 'Extension' : 'Socket'), '✅', conv.id, true);
+          logFailGrouped(name, 'bù THÀNH CÔNG qua ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')), '✅', conv.id, true);
         } else if (r && r.sent === 'maybe' && r.extClaimedSuccess) {
           /* ═══ [v1.93.2] EXT BÁO `success` KHI BÙ: KHÔNG CHỐT ✅ ═══
            * Đây chính là đường sinh ra 554 ca ✅ giả của lô 21/11 20:28: r.ok=true ⇒
@@ -9959,22 +9988,24 @@
           if (conv.__extFallback1545) noteExt1545Outcome('unknown'); // quá hạn: chưa phải bằng chứng
           trackStatus(conv.id, 'uncertain');
           logFailGrouped(name, 'bù không rõ kết quả — KHÔNG gửi thêm (chống trùng)', '⚠', conv.id);
-        } else if (r && r.recipientUnavailable && !hasMoreAfterSocket) {
+        } else if (r && (r.recipientUnavailable || (ch === 'api' && r.code === 551)) && !hasMoreAfterSocket) {
+          /* [v1.93.12.24] sendViaApi không gắn recipientUnavailable — #551 từ API là bằng chứng khách chết dứt khoát, ghi sổ như Ext 1545041. */
+          if (ch === 'api' && r.code === 551) { try { noteFbRejected(conv.id, 'API: (#551) Người này hiện không có mặt'); } catch (eNf24) { /* ignore */ } }
           if (conv.__extFallback1545) noteExt1545Outcome('blocked'); // Ext cũng bị chặn — đo tiếp
           trackStatus(conv.id, 'fail');
           // ĐÂY là nơi tín hiệu "khách không nhận được" xuất hiện nhiều nhất (Extension trả
           // {"errorDescription":"Người này hiện không có mặt."}). Chỉ ĐẾM cho dòng chẩn đoán —
           // KHÔNG lưu gì, KHÔNG lọc gì ở các lượt sau (cơ chế nhớ đã bị xoá ở v1.92.21).
           sendDiag.recipientUnavailable++;
-          logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : 'Socket') + ' không được: '
+          logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được: '
             + clip((r && r.error) || 'lỗi không rõ', 90) + ' — khách hiện không nhận được tin (không thử tiếp kênh khác)', '❌', conv.id);
         } else {
           if (conv.__extFallback1545) noteExt1545Outcome('blocked');
-          logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : 'Socket') + ' không được: '
+          logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được: '
             + clip((r && r.error) || 'lỗi không rõ', 90) + ' — sang kênh kế nếu còn', '❌', conv.id);
           // CHUỖI BÙ: kênh kế CHƯA thử (mỗi kênh đúng 1 lần — không lặp kênh vừa thua)
           scheduleBuRetry(conv, text, photo, name,
-            'bù ' + (ch === 'ext' ? 'Extension' : 'Socket') + ' không được', triedCh.concat([ch]));
+            'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được', triedCh.concat([ch]));
         }
       }).catch((e) => {
         trackStatus(conv.id, 'fail');
@@ -10767,6 +10798,7 @@
     const isRecheck = !!recheck; // lần đọc lại: KHÔNG cộng vào thống kê chốt
     const delayMs = (delayOverride || EXT_VERIFY_DELAY_MS) + Math.floor(Math.random() * 5000); // rải nhịp khi timeout theo cụm
     bgClock.wait(delayMs).then(async () => {
+      let _absentFullThread = false; // [v1.93.12.24] vòng đọc này lấy được TRỌN thread (<25 tin) và không thấy tin ⇒ vắng mặt là bằng chứng thật, đủ điều kiện gửi bù
       try {
         if (myRun !== runSeq) return;
         if (state.stopRequested) return;
@@ -10828,6 +10860,7 @@
           logFailGrouped(nm, 'kiểm chứng Ext: tin ĐÃ đến nơi dù Extension không trả phản hồi — tính ✅ Ext', '🔎', conv.id);
           return;
         }
+        if (msgs.length < 25) _absentFullThread = true; // [v1.93.12.24] đọc trọn thread ⇒ "không thấy" chứng minh được vắng mặt
         if (!isRecheck) extTimeoutStats.notFound++;
         // Không log từng ca "chưa thấy" để tránh ngập log khi timeout theo cụm;
         // số tổng nằm ở dòng TỔNG HỢP. Vẫn giữ ⚠ và không bắn lại.
@@ -10846,6 +10879,20 @@
         const _claimKey = String(conv.id);
         if (extClaimSuccess.has(_claimKey)) {
           if (left <= 0 && !deliveredIds[conv.id] && !finalFailedIds[conv.id]
+              && !extClaimUnsure[_claimKey] && _absentFullThread && !state.stopRequested
+              && (Date.now() - sentAtMs) >= 30000) {
+            /* [v1.93.12.24] Lịch sử đọc TRỌN thread mà không có tin = bằng chứng vắng mặt
+             * thật (không phải cửa sổ mù 25 tin đầu) ⇒ gửi bù qua kênh khác là an toàn,
+             * thay vì chốt ❌ oan ca Ext khai success giả / chưa bắn thật. Vẫn qua cổng
+             * chứng minh vắng mặt của scheduleBuRetry (ambiguous) nên không thể trùng. */
+            try {
+              extClaimSuccess.delete(_claimKey);
+              extTimeoutStats.claimedRetry++;
+              releaseOutbound(conv.id);
+              scheduleBuRetry(conv, text, photo, nm, 'Extension khai success nhưng lịch sử đầy đủ KHÔNG có tin', ['ext'], { ambiguous: true, via: 'ext', sentAt: sentAtMs });
+              logFailGrouped(nm, 'Extension báo success nhưng lịch sử đầy đủ KHÔNG thấy tin ⇒ gửi bù qua kênh khác (vắng mặt đã chứng minh — không trùng)', '🔁', conv.id);
+            } catch (eCd2) { /* ignore */ }
+          } else if (left <= 0 && !deliveredIds[conv.id] && !finalFailedIds[conv.id]
               && !extClaimUnsure[_claimKey]) {
             try {
               extClaimSuccess.delete(_claimKey);
@@ -10855,6 +10902,19 @@
                 'Extension báo success nhưng đọc lại lịch sử KHÔNG thấy tin ⇒ CHỐT ❌ (khách không nhận được — không tự gửi lại)', '🚫', conv.id);
             } catch (eCd) { /* ignore */ }
           }
+        } else if (left <= 0 && _absentFullThread && !extClaimUnsure[_claimKey]
+            && !deliveredIds[conv.id] && !finalFailedIds[conv.id] && !state.stopRequested
+            && (Date.now() - sentAtMs) >= 30000) {
+          /* [v1.93.12.24] Ext quá hạn (không rõ đã bắn chưa) nhưng lịch sử đọc TRỌN thread
+           * chứng minh vắng mặt ⇒ gửi bù qua kênh khác thay vì giữ ⚠ sót vĩnh viễn.
+           * Nhả khoá outbound trước: khoá "maybe" của Ext được giữ theo thiết kế cũ, nhưng
+           * bằng chứng vắng mặt mới đủ mạnh để nhả an toàn (cùng logic releaseOutboundIfFinal). */
+          try {
+            extTimeoutStats.timeoutRetry++;
+            releaseOutbound(conv.id);
+            scheduleBuRetry(conv, text, photo, nm, 'Extension quá hạn nhưng lịch sử đầy đủ KHÔNG có tin', ['ext'], { ambiguous: true, via: 'ext', sentAt: sentAtMs });
+            logFailGrouped(nm, 'Ext quá hạn · lịch sử đầy đủ không thấy tin ⇒ gửi bù qua kênh khác (vắng mặt đã chứng minh)', '🔁', conv.id);
+          } catch (eCd3) { /* ignore */ }
         }
         // [v1.91.78] Hẹn lần đọc lại kế tiếp (chỉ đọc, không bắn).
         try {
@@ -11675,7 +11735,7 @@
     waveDiag.slotN = 0; waveDiag.slotAcquireMs = 0; waveDiag.slotPrepMs = 0; waveDiag.slotHoldMs = 0;
     extTimeoutStats.timeout = 0; extTimeoutStats.skipped = 0; extTimeoutStats.found = 0;
     extTimeoutStats.notFound = 0; extTimeoutStats.unknown = 0;
-    extTimeoutStats.claimedUnverified = 0; extTimeoutStats.claimedDenied = 0;
+    extTimeoutStats.claimedUnverified = 0; extTimeoutStats.claimedDenied = 0; extTimeoutStats.claimedRetry = 0; extTimeoutStats.timeoutRetry = 0;
   extTimeoutStats.fbRetry2 = 0;
     try { extClaimSuccess.clear(); } catch (eCS) { /* ignore */ }
     try { Object.keys(extClaimUnsure).forEach(function (k) { delete extClaimUnsure[k]; }); } catch (eCU) { /* ignore */ }
