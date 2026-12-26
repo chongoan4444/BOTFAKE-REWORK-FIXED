@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.29-safe-api-liveclip-fast-quota
+// @version      1.93.12.30-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.29-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.30-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6595,6 +6595,15 @@
     for (let i = 0; i < sockRecentOutcome.length; i++) if (sockRecentOutcome[i] === 'noack') n++;
     return n;
   }
+  /* [v1.93.12.26] Trần nới lane theo quy mô lô: lô >5000 chat trần 128 thay vì 256.
+   * Log 13:50 (15.685 chat): lane leo 64->256 ngay wave 1 rồi sập ACK/reject hàng loạt,
+   * hồi về 64 chạy ổn định thì lại leo 248 giữa lô và sập lần hai. Lô nhỏ giữ nguyên 256. */
+  function sockLaneCapNow() {
+    try {
+      const t = (batchStats && batchStats.total) || 0;
+      return t > 5000 ? 128 : SOCKET_LANE_MAX;
+    } catch (e) { return SOCKET_LANE_MAX; }
+  }
   function rampAllowed() {
     const p95 = sockAckP95();
     if (p95 && p95 > SOCK_RAMP_P95_MAX_MS) { sockRampSkipped++; sockRampSkippedTail++; return false; }
@@ -6974,7 +6983,7 @@
         ctl.noAckStreak = 0;
         sockNoAckRun = 0; // ACK hồi ⇒ reset cầu dao
         if (pid) { delete pageAckTimeoutRun[pid]; delete pageAckHoldExpired[pid]; delete pageAckSilentRun[pid]; if (pageAckDeadAt[pid]) { socketPickDiag.probeOk++; delete pageAckDeadProbeAt[pid]; } delete pageAckDeadAt[pid]; }
-        if (ctl.fastOk >= 20 && lane.getLimit() < SOCKET_LANE_MAX && rampAllowed()) {
+        if (ctl.fastOk >= 50 && lane.getLimit() < sockLaneCapNow() && rampAllowed()) {
           ctl.fastOk = 0;
           const prevLimit = lane.getLimit();
           const next = lane.setLimit(prevLimit + 8);
@@ -7057,7 +7066,7 @@
         if (kind === 'rejected' && ms < fastAckMs()) {
           ctl.fastOk++;
           ctl.noAckStreak = 0;
-          if (ctl.fastOk >= 20 && lane.getLimit() < SOCKET_LANE_MAX && rampAllowed()) {
+          if (ctl.fastOk >= 50 && lane.getLimit() < sockLaneCapNow() && rampAllowed()) {
             ctl.fastOk = 0;
             lane.setLimit(lane.getLimit() + 8);
           }
