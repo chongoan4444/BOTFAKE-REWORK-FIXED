@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pancake - chia mess 2
 // @namespace    https://tampermonkey.net/
-// @version      2.0.31
+// @version      2.0.32
 // @description  Tự bookmark hội thoại có SĐT (phone-green.svg). Bản gọn: lọc câu rác, lọc page, bỏ chờ, chờ, giãn thẻ, xoay thẻ tên. F1/F2 cmt bấm nút comment dưới cùng. Bắt cmt đẩy: F1 bắt inbox theo snippet kể cả đã đọc; CMT khách mới đẩy preview, khách cũ vào clone chỉ gửi /., không gắn thẻ. Không chạy cùng script Pancake khác.
 // @match        https://pancake.vn/*
 // @match        https://*.pancake.vn/*
@@ -2479,7 +2479,8 @@
     const PHONE_BOOKMARK_ON = 'M184,32H72A16,16,0,0,0,56,48V224a8,8,0,0,0,12.24,6.78L128,193.43l59.77,37.35A8,8,0,0,0,200,224V48A16,16,0,0,0,184,32Z';
     const PHONE_SELECTED_SELECTOR = '.selected, .active, .is-selected, [aria-selected="true"]';
     function hasPhoneIcon(item) {
-        return !!item?.querySelector(PHONE_ICON_SELECTOR);
+        // 2.0.32: getSelectedPhoneTarget có thể trả về target (không phải element) khi xác minh bằng store.
+        return !!item && typeof item.querySelector === 'function' && !!item.querySelector(PHONE_ICON_SELECTOR);
     }
     function snapshotPhoneTarget(item) {
         if (!item) return null;
@@ -2493,7 +2494,10 @@
         };
     }
     function getSelectedPhoneTarget(expected) {
+        // 2.0.32: store trước (không cần dòng chat hiển thị); DOM chỉ dùng khi không có store.
         if(customerStatus(expected,!!expected.isComment)!=='OK')return null;
+        const byStore=storeMatchesCustomer(expected?.customer);
+        if(byStore===true)return expected?.rowItem||getConversationItems().find(row=>row.matches(PHONE_SELECTED_SELECTOR))||expected||true;
         return getConversationItems().find(row=>row.matches(PHONE_SELECTED_SELECTOR))||null;
     }
     function phoneButtonState(button, offPath, onPath) {
@@ -2691,41 +2695,25 @@
         const target=snapshot||snapshotPhoneTarget(item);
         if(!target)return false;
         const started=performance.now();
-        let stable=null,why='NO_TARGET';
+        let why='NO_TARGET';
         while(!destroyed&&performance.now()-started<CONFIG.WAIT_NAME_MATCH_MS){
             if(gen!==null)assertNotAborted(gen);
-            const row=getOpenedConversationItem();
-            if(!target.customer&&row===item)target.customer=rowCustomer(item);
             why=customerStatus(target,!!target.isComment);
-            if(why==='OK'){
-                stable??=performance.now();
-                if(performance.now()-stable>=120)return true;
-            }else stable=null;
-            if(gen!==null)await abortableSleep(60,gen);else await sleep(60);
+            if(why==='OK')return true;
+            if(gen!==null)await abortableSleep(80,gen);else await sleep(80);
         }
         tracePreview(flowId,'composer-input','timeout',why,performance.now()-started);
         return false;
     }
     function assertOpenedNameStill(expected, flowId, gen) {
-        if (expected?.phoneTarget) {
-            if (gen !== null) assertNotAborted(gen);
-            if (!getSelectedPhoneTarget(expected)) throw new Error('Chưa xác minh được đúng page và khách đang mở.');
-            return;
-        }
-        if (expected && typeof expected === 'object' && expected.cloneKey) {
-            if (gen !== null) assertNotAborted(gen);
-            if (!cloneSelectionMatches(expected)) throw new Error('CLONE: hội thoại đang mở không còn đúng mess đã chọn; dừng thao tác.');
-            return;
-        }
-        if (skipWaitEnabled || !expected) return;
+        // 2.0.32: không dùng getSelectedPhoneTarget/header nữa, chỉ so với store.
         if (gen !== null) assertNotAborted(gen);
-        const opened = getHeaderCustomerName();
-        if (opened && opened === expected) return;
-        const key = getF1ItemKey(claimedConversation);
-        if (key) rememberSkipKey(key);
-        const err = new Error('Tên hội thoại đã đổi giữa chừng (header=' + JSON.stringify(opened) + ', kỳ vọng=' + JSON.stringify(expected) + ').');
-        err.isNameChange = true;
-        throw err;
+        const customer = expected?.customer || null;
+        if (!customer) return; // không có thông tin khách -> không chặn
+        const ok = storeMatchesCustomer(customer);
+        if (ok === null) { warnNoStoreOnce(); return; }
+        if (!ok) throw new Error('Hội thoại đang mở khác khách mục tiêu (store): ' +
+            (customer.page + '_' + customer.customer) + '.');
     }
     function isSomeoneViewingConversation() {
         const wrap = document.querySelector('.who-viewing-conversation');
@@ -3116,22 +3104,48 @@
             .filter(b=>normalizeText(b.textContent)===key);
         return menu.find(isElementVisible)||menu[0]||null;
     }
-    // ===== 2.0.31: đọc thẻ từ store (không cần DOM) =====
-    function tagStoreSnapshot(){
+    // ===== 2.0.32: XÁC MINH BẰNG STORE THAY CHO DOM =====
+    // Trước đây đọc .selected-customer / dòng .selected / tên header -> chat không render là bị chặn.
+    // Giờ đọc __pancakeReduxStore__ (selectedPageId, selectedId, selectedFrom.id). Không có store -> KHÔNG chặn.
+    let noStoreWarned=false;
+    function warnNoStoreOnce(){
+        if(noStoreWarned)return;
+        noStoreWarned=true;
+        console.warn('[Pancake Auto] Không đọc được __pancakeReduxStore__ → bỏ qua xác minh (không chặn luồng).');
+    }
+    function storeConversation(){
         try{
             const st=window.__pancakeReduxStore__?.getState?.(), c=st?.conversations, p=st?.pages;
-            const page=identityId(c?.selectedPageId||p?.currentPageId);
-            const cid=String(c?.selectedId||'');
-            const fromKey=/^\d+_\d+$/.test(cid)?cid.split('_')[1]:'';
-            const psid=identityId(c?.selectedFrom?.id)||identityId(fromKey);
-            if(!page||!psid)return null;
-            const settings=p?.multiplePageMode?p.multiplePagesSettings?.[page]?.currentSettings:p?.currentSettings;
+            if(!c)return null;
+            const page=identityId(c.selectedPageId||p?.currentPageId);
+            const rawCid=String(c.selectedId||'');
+            const fromKey=/^\d+_(\d+)$/.test(rawCid)?rawCid.split('_')[1]:'';
+            const psid=identityId(c.selectedFrom?.id)||identityId(fromKey);
+            if(!rawCid&&!psid)return null;
+            const list=Array.isArray(c.conversations)?c.conversations:[];
+            const conv=rawCid?list.find(x=>String(x?.id)===rawCid):null;
+            const type=String(conv?.type||'').toUpperCase();
+            const settings=p?.multiplePageMode?p?.multiplePagesSettings?.[page]?.currentSettings:p?.currentSettings;
             const tags=(settings?.tags||[]).filter(t=>t&&t.id!=null&&t.text);
-            const ids=new Set((Array.isArray(c?.selectedTags)?c.selectedTags:[]).map(String));
-            const list=Array.isArray(c?.conversations)?c.conversations:[];
-            const conv=cid?list.find(x=>String(x?.id)===cid):null;
-            return {page,cid:cid||`${page}_${psid}`,psid,tags,ids,type:String(conv?.type||'').toUpperCase()};
+            const ids=new Set((Array.isArray(c.selectedTags)?c.selectedTags:[]).map(String));
+            return {page,rawCid,psid,type,tags,ids};
         }catch{return null;}
+    }
+    function storeMatchesCustomer(customer){
+        if(!customer)return null;
+        const st=storeConversation();
+        if(!st)return null;
+        const want=`${customer.page}_${customer.customer}`;
+        if(st.rawCid&&st.rawCid===want)return true;
+        if(st.psid&&st.psid===String(customer.customer)&&(!st.page||!customer.page||st.page===String(customer.page)))return true;
+        if(!st.rawCid&&!st.psid)return null;
+        return false;
+    }
+    // ===== 2.0.31: đọc thẻ từ store (không cần DOM) =====
+    function tagStoreSnapshot(){
+        const st=storeConversation();
+        if(!st||!st.page||!st.psid)return null;
+        return {page:st.page,cid:st.rawCid||`${st.page}_${st.psid}`,psid:st.psid,tags:st.tags,ids:st.ids,type:st.type};
     }
     // F3 không cần chat hiển thị: lấy page/khách từ store, không có store thì lấy từ URL.
     function tagTargetFromStore(){
@@ -3629,6 +3643,14 @@
         }
         return false;
     }
+    // 2.0.32: tên người nhận trên DOM chỉ là tín hiệu phụ, nguồn chính là store.
+    function recipientMatches(attempt, recipient) {
+        if (!recipient) return true;
+        const name = normalizeText(recipient.textContent);
+        const header = normalizeText(getHeaderCustomerName());
+        if (name && header && name === header) return true;
+        return storeMatchesCustomer(attempt?.customer) !== false;
+    }
     function isPreviewPanelOpen() {
         return Array.from(document.querySelectorAll('#previewReplyInput, .modal-preview__title')).some(el =>
             isElementVisible(el) && !el.closest('[aria-hidden="true"]') && !isClosingContainer(el));
@@ -3983,32 +4005,16 @@
         const target=expected?.customer;
         if(!target)return 'NO_TARGET';
         if(expected.panel && expected.panel.nav!==commentNavigation)return 'NAV_CONFLICT';
-        const root=document.querySelector('.selected-customer');
-        if(!root)return 'NO_HEADER';
-        const head=readIdentityAvatar(root);
-        if(head.conflict||(head.customer&&head.customer!==target.customer)||
-           (head.pair&&!sameCustomer(head.pair,target)))return 'HEADER_CONFLICT';
-        const selected=getConversationItems().filter(row=>row.matches(PHONE_SELECTED_SELECTOR));
-        if(selected.length>1)return 'MULTIPLE_SELECTED';
-        if(!selected.length){
-            if(allowHeaderOnly&&head.pair&&sameCustomer(head.pair,target)&&getBottomCommentActionButton())return 'OK';
-            return 'NO_SELECTED';
+        // 2.0.32: bỏ hẳn xác minh DOM (.selected-customer, dòng .selected, tên header).
+        const ok=storeMatchesCustomer(target);
+        if(ok===null){ warnNoStoreOnce(); return 'OK'; } // không đọc được store -> không chặn
+        if(!ok)return 'CUSTOMER_CONFLICT';
+        const st=storeConversation();
+        if(st&&st.type){
+            if(comment&&st.type==='INBOX')return 'ROW_CONFLICT';
+            if(!comment&&st.type==='COMMENT')return 'ROW_CONFLICT';
         }
-        const row=selected[0],kind=getIdentityRowType(row);
-        if((comment&&kind==='INBOX')||(!comment&&kind==='COMMENT'))return 'ROW_CONFLICT';
-        const pair=rowCustomer(row);
-        if(!pair)return 'ROW_ID_UNKNOWN';
-        if(!sameCustomer(pair,target))return 'CUSTOMER_CONFLICT';
-        if(head.customer===target.customer)return 'OK';
-        // Missing avatar: the row still proves the page and customer. Require a matching
-        // visible name in the header too, not just the highlighted row.
-        const name=getListConversationName(row),header=getHeaderCustomerName();
-        if(name&&header&&name===header&&(!expected.name||expected.name===header)
-           &&(!comment||getBottomCommentActionButton())){
-            expected.panelOnly=true;
-            return 'OK';
-        }
-        return 'NO_HEADER_ID';
+        return 'OK';
     }
     function previewIdentity(attempt){
         if(!attempt)return 'NO_TARGET';
@@ -4017,7 +4023,7 @@
     }
     // Only fixed codes are transmitted. Never transmit the conversation, URL or customer.
     function previewReady(){
-        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.31'}))}catch{}
+        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.32'}))}catch{}
     }
     addManagedEventListener(window,'pkd-chia-ping',previewReady,false);
     previewReady();
@@ -4135,7 +4141,7 @@
             if (isPreviewPanelOpen()) {
                 const activeInput = await waitFor(getPreviewInput, CONFIG.PUSH_CMT_OPEN_WAIT_MS, gen);
                 const recipient = activeInput?.closest('.ant-modal-content')?.querySelector('.recipient-name');
-                if (!activeInput || !recipient || normalizeText(recipient.textContent) !== getHeaderCustomerName() || !correctCustomer()) {
+                if (!activeInput || !recipientMatches(attempt, recipient) || !correctCustomer()) {
                     console.warn(`[Pancake Auto] Flow ${flowId}: PREVIEW đang mở nhưng không xác minh được người nhận; dừng.`);
                     return 'preview-pending';
                 }
@@ -4183,7 +4189,7 @@
         }
         if (isHistoryComment(attempt)) {
             const recipient = previewInput.closest('.ant-modal-content')?.querySelector('.recipient-name');
-            if (!recipient || normalizeText(recipient.textContent) !== getHeaderCustomerName()) {
+            if (!recipientMatches(attempt, recipient)) {
                 console.warn(`[Pancake Auto] Flow ${flowId}: PREVIEW tên người nhận không khớp header; dừng.`);
                 return 'preview-pending';
             }
@@ -4277,7 +4283,7 @@
                 if (previewIdentity(attempt) !== 'OK' || previewInput !== getPreviewInput() ||
                     !draft?.trim() || getEditorText(previewInput) !== draft ||
                     (modal && !modal.contains(button)) || (isHistoryComment(attempt) && !recipient) ||
-                    (recipient && (!getHeaderCustomerName() || normalizeText(recipient.textContent) !== getHeaderCustomerName()))) return false;
+                    (recipient && !recipientMatches(attempt, recipient))) return false;
                 if (isHistoryComment(attempt) && !hasNewCustomerPreview(attempt)) {
                     historyChangedBeforeClick = true;
                     throw new Error('PREVIEW: marker khách mới đã biến mất.');
@@ -4789,8 +4795,12 @@
         return candidates.find(item => !processedCloneKeys.has(getCloneItemKey(item))) || null;
     }
     function cloneSelectionMatches(expected) {
-        if (!sameCustomer(expected.customer, getCustomerIdentity(document.querySelector('.selected-customer')))) return false;
         if (isPreviewPanelOpen()) return false;
+        // 2.0.32: store là nguồn chính (không cần dòng clone hiển thị/được tô sáng).
+        const byStore = storeMatchesCustomer(expected?.customer);
+        if (byStore === true) return true;
+        if (byStore === null) warnNoStoreOnce();
+        if (!sameCustomer(expected.customer, getCustomerIdentity(document.querySelector('.selected-customer')))) return false;
         const selected = [...getCloneItems(), ...getConversationItems()].filter(item =>
             item.matches('.selected, .active, .is-selected, [aria-selected="true"]') &&
             item.querySelector('img[src*="envelope.svg"], img[src*="envelope-selected.svg"]'));

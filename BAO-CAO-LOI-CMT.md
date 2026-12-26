@@ -213,3 +213,34 @@ Test jsdom (`taglenient.js`, 11/11 PASS): bấm đúng ô 24, bỏ qua ô 25 đ�
 
 ### Test (jsdom)
 `tagapi.js` 11/11 PASS: F3 lấy được mục tiêu từ store **khi DOM trống**; gọi đúng URL `toggle_tag`; gắn đủ 24 + 25 + thẻ tên; body có `psid`/`value=1`/`tag[text]`; bỏ qua thẻ đã gắn; API lỗi thì chuyển sang bấm nút mà không ném lỗi; `twoTagsOnly` chỉ 2 thẻ.
+
+---
+
+# Vòng 5 — 2.0.32: bỏ xác minh DOM cho cả F1/F2
+
+## Đã bỏ hẳn DOM khỏi mọi bước "xác minh đúng page/khách"
+| Hàm | Trước | 2.0.32 |
+|---|---|---|
+| `customerStatus()` | `.selected-customer` + avatar, dòng `.conversation-list-item.selected`, tên header, `envelope.svg` | chỉ so `__pancakeReduxStore__` (`selectedId`, `selectedFrom.id`, `type`); **không có store → trả `OK`, không chặn** |
+| `ensureOpenedNameMatches()` (F1 mess, F1/F2 cmt) | chờ DOM khớp 4s rồi bỏ chat | chờ store khớp (80ms/lần), khớp là đi tiếp; đo thực tế **1ms** |
+| `assertOpenedNameStill()` | `getSelectedPhoneTarget` (dòng đang chọn) / tên header | chỉ so store; lệch khách mới dừng |
+| `cloneSelectionMatches()` | header + dòng clone được tô sáng | store trước, DOM chỉ là dự phòng |
+| `getSelectedPhoneTarget()` | dòng chat đang chọn | store trước (trả target), DOM là dự phòng |
+| Tên người nhận ở khung preview (HISTORY) | so với tên header DOM | `recipientMatches()`: header trùng thì OK, không thì tin store |
+| `hasPhoneIcon()` | `item?.querySelector` | chịu được target không phải element (tránh TypeError) |
+
+## Còn DOM — nhưng không phải "xác minh danh tính"
+- Bấm nút/ô nhập/thanh thẻ: đương nhiên phải có element để bấm (chat không mở thì gắn thẻ đã đi bằng API).
+- `commentNavigation`: tăng khi **bạn tự bấm** sang chat khác giữa lượt (`NAV_CONFLICT`) — để không gửi nhầm; đây là phát hiện thao tác tay, không phải đọc danh tính.
+- `isSomeoneViewingConversation()` (chỉ khi chưa bật "bỏ chờ").
+- Phát hiện "khách mới" trong preview HISTORY (`no-history`) — đọc nội dung khung preview, không phải danh tính.
+
+## Test (jsdom, DOM trống hoàn toàn)
+`store.js` 13/13 PASS:
+- Không có store → `customerStatus = OK`, `assertOpenedNameStill` **không ném lỗi**.
+- Store đúng khách → OK; store khác khách → `CUSTOMER_CONFLICT` và `assertOpenedNameStill` ném lỗi (vẫn có chắn an toàn, nhưng bằng store).
+- Mess trên chat COMMENT → `ROW_CONFLICT`, cmt trên COMMENT → OK.
+- `cloneSelectionMatches` = true **khi DOM trống**, `getSelectedPhoneTarget` truthy, `hasPhoneIcon` không nổ.
+- `ensureOpenedNameMatches` = true trong **1ms** (trước đây chờ DOM tới 4s rồi bỏ khách).
+
+`tagapi.js` vẫn 11/11 PASS (gắn thẻ bằng API, F3 không cần DOM).
