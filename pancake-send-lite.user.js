@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.28-safe-api-liveclip-fast-quota
+// @version      1.93.12.29-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.28-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.29-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6533,6 +6533,10 @@
     if (_tot > 0 && _tot <= SMALL_BATCH_ACK_LIMIT) {
       return Math.max(ACK_HOLD_MIN_MS, Math.min(SMALL_BATCH_ACK_CEIL_MS, Math.round(v * 4)));
     }
+    /* [v1.93.12.25] ACK sập (p90 > 8s): giữ slot chờ đủ 6s là vô ích — lúc này ACK về trong
+     * hạn chờ chỉ ~10% số ca, còn lại đều no-ACK rồi đi kiểm chứng. Tuyên bố no-ACK sớm ở 3s để
+     * hàng đợi kiểm chứng bắt đầu sớm; ACK về muộn 3-6s vẫn được đường "ACK MUỘN" phân xử như cũ. */
+    if (v > 8000) return 3000;
     return Math.max(ACK_HOLD_MIN_MS, Math.min(ACK_HOLD_CEIL_MS, Math.round(v * 3)));
   }
   function sockAckP90() {
@@ -7068,7 +7072,7 @@
          * Nay: ngưỡng phạt = hạn chờ vừa áp dụng (pageLastAckWait) + 50 % biên, sàn 3 000 ms.
          * Phạt làn là ĐÚNG khi ACK vượt hẳn cửa sổ nghe của chính nó; sai khi nó chỉ vượt một
          * hằng số do người viết chọn. Hệ số hạ 0,8 → 0,85 và sàn 32 → SOCKET_LANE_RUNTIME_FLOOR. */
-        const slowAckMs = Math.max(3000, Math.round(((pid && pageLastAckWait[pid]) || 0) * 1.5));
+        const slowAckMs = Math.min(6000, Math.max(3000, Math.round(((pid && pageLastAckWait[pid]) || 0) * 1.5))); // [v1.93.12.25] trần 6000: khi hạn chờ bị ghim ở ACK_HOLD_CEIL 6000 (ACK sập) ngưỡng cũ thành 9000ms ⇒ ACK 5-9s — dấu hiệu sập — không bị tính chậm để co làn
         if (ms >= slowAckMs) {
           ctl.slowAck++;
           if (ctl.slowAck >= SOCKET_LANE_SLOW_ACK_BACKOFF_THRESHOLD && lane.getLimit() > socketLaneFloor) {
@@ -7678,7 +7682,7 @@
     const pid = String(pageId || '');
     if (!pid) return socketLane;
     if (!pageSocketLanes[pid]) {
-      pageSocketLanes[pid] = makeAdaptivePriorityLane(BUS_PARALLEL_SOCKET, SOCKET_LANE_HARD_FLOOR, SOCKET_LANE_MAX);
+      pageSocketLanes[pid] = makeAdaptivePriorityLane(SOCKET_LANE_MIN, SOCKET_LANE_HARD_FLOOR, SOCKET_LANE_MAX); // [v1.93.12.25] khởi đầu 64/page thay vì 256: lô 12:04 (13.899 chat) ACK p50 12s ngay từ wave 1 ở 256 — nới +8/20 ACK nhanh (rampAllowed: p95<=2200 + 50 ca gần nhất không no-ACK) vẫn lên được 256 khi kênh khoẻ
       socketPageLaneCtl[pid] = { fastOk: 0, slowAck: 0, noAckStreak: 0 };
     }
     return pageSocketLanes[pid];
@@ -10515,7 +10519,12 @@
         // [v1.92.24] Bỏ nhánh "page ACK chết ⇒ rút còn 2 lần đọc": lần đọc này giờ CHỈ để nâng
         // ⚠ → ✅ (không còn bắn cứu) nên đọc thêm không thể gây trùng, chỉ giúp cứu thêm ca
         // ACK trễ thật. Mọi page đọc cùng số lần.
-        const maxReads = (batchStats && batchStats.total > 50) ? 4 : 3;
+        /* [v1.93.12.25] ACK sập ở lô lớn ⇒ chỉ đọc 2 lần: historyVerdict chỉ còn phán yes/unknown
+         * (đã bỏ 'no' từ v1.92.25) nên lần đọc 3-4 gần như không đổi kết luận — vắng mặt thuộc cổng
+         * proof. Mỗi lần đọc thừa x ~13k ca no-ACK tranh ctxFetchLane với chính đường chuẩn bị gửi
+         * (đó là lý do cổng wave chờ 15-19s giữa lô 12:04). ACK khoẻ giữ nguyên 4 lần như cũ. */
+        const _ackStress = _vTot > 2000 && sockAckP90() > 6000;
+        const maxReads = _ackStress ? 2 : ((batchStats && batchStats.total > 50) ? 4 : 3);
         /* [v1.92.38] Chạy CỔNG CHỨNG MINH VẮNG MẶT song song với các lần đọc lịch sử.
          * Trước đây cổng chỉ được gọi SAU khi đọc xong (lô >50: đọc 4 lần tới mốc +15 s ⇒ cứu
          * xong ~+19 s). Cổng bắt buộc phải chờ mốc gửi +10 s nên chạy song song thì kết quả về
