@@ -244,3 +244,27 @@ Test jsdom (`taglenient.js`, 11/11 PASS): bấm đúng ô 24, bỏ qua ô 25 đ�
 - `ensureOpenedNameMatches` = true trong **1ms** (trước đây chờ DOM tới 4s rồi bỏ khách).
 
 `tagapi.js` vẫn 11/11 PASS (gắn thẻ bằng API, F3 không cần DOM).
+
+---
+
+# Vòng 6 — 2.0.33: hết "PREVIEW-STOP NAME_UNVERIFIED" khi dòng chat không lộ danh tính
+
+## Lỗi báo
+```
+PREVIEW-STOP NAME_UNVERIFIED · page=- customer=- nameOk=false
+→ chưa gửi gì, bỏ comment này và chạy tiếp (không tắt F1).
+```
+`page=- customer=-` nghĩa là **dòng chat/comment không đọc ra được page + PSID** (không có `customer-avatar-<psid>`, không có id dạng `page_psid`, hoặc ảnh avatar bị "conflict"). Trước đây thiếu danh tính là bỏ comment luôn — dù bấm gửi thì vẫn làm được.
+
+## Sửa
+- Thêm `identityFallback(item)`: lấy page+PSID theo thứ tự **store → URL → khoá dòng**, và `snapshotPhoneTarget()` dùng nó khi `rowCustomer()` trả `null` (có gắn nhãn `identityFrom: row|store|url|rowKey`).
+- `snapshotPhoneTarget()` còn suy ra `isComment` từ store khi dòng không có icon comment/mess, tránh `ROW_CONFLICT` oan.
+- `processComment` và `processMess`: nếu chưa xác minh được vì **thiếu danh tính**, thử bù danh tính muộn (`identityFallback`) rồi xác minh lại; chỉ bỏ khi cả ba nguồn đều không có page/PSID (không thể gắn thẻ).
+- Log có thêm `nguồn=...` để biết danh tính lấy từ đâu.
+
+## Test (jsdom)
+| Harness | Kết quả |
+|---|---|
+| `ident.js` (danh tính dòng chat) | **7/7 PASS** — dòng không avatar + id `page_psid` → lấy từ khoá dòng; không id + có store → lấy từ store; store COMMENT → `isComment=true`; không store → lấy từ URL; không nguồn nào → `null` (bỏ, không gửi sai) |
+| `store.js` (bỏ xác minh DOM F1/F2) | **13/13 PASS** |
+| `api.js` (gắn thẻ bằng API) | **8/8 PASS** |

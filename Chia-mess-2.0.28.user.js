@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pancake - chia mess 2
 // @namespace    https://tampermonkey.net/
-// @version      2.0.32
+// @version      2.0.33
 // @description  Tự bookmark hội thoại có SĐT (phone-green.svg). Bản gọn: lọc câu rác, lọc page, bỏ chờ, chờ, giãn thẻ, xoay thẻ tên. F1/F2 cmt bấm nút comment dưới cùng. Bắt cmt đẩy: F1 bắt inbox theo snippet kể cả đã đọc; CMT khách mới đẩy preview, khách cũ vào clone chỉ gửi /., không gắn thẻ. Không chạy cùng script Pancake khác.
 // @match        https://pancake.vn/*
 // @match        https://*.pancake.vn/*
@@ -2482,15 +2482,36 @@
         // 2.0.32: getSelectedPhoneTarget có thể trả về target (không phải element) khi xác minh bằng store.
         return !!item && typeof item.querySelector === 'function' && !!item.querySelector(PHONE_ICON_SELECTOR);
     }
+    // 2.0.32: dòng chat có thể không lộ danh tính (avatar lạ / không có customer-avatar-<psid>).
+    // Không bỏ comment vì chuyện đó: lấy page+khách từ store, rồi URL, rồi khoá dòng.
+    function identityFallback(item) {
+        const st = storeConversation();
+        if (st && st.page && st.psid) return { page: st.page, customer: st.psid, type: st.type || '', from: 'store' };
+        try {
+            const m = String(location.href).match(/(?:^|[^0-9])(\d{5,30})_(\d{5,30})(?:[^0-9]|$)/);
+            if (m) return { page: m[1], customer: m[2], type: '', from: 'url' };
+        } catch {}
+        const key = getIdentityRowKey(item);
+        if (key && /^\d{5,30}_\d{5,30}$/.test(key)) {
+            const [a, b] = key.split('_');
+            return { page: a, customer: b, type: '', from: 'rowKey' };
+        }
+        return null;
+    }
     function snapshotPhoneTarget(item) {
         if (!item) return null;
+        const pair = rowCustomer(item);
+        const ident = pair || identityFallback(item);
+        const rowType = getIdentityRowType(item);
+        const storeType = String(ident?.type || '').toUpperCase();
         return {
             phoneTarget: true,
             key: getIdentityRowKey(item),
             name: getListConversationName(item),
-            customer: rowCustomer(item),
-            isComment: getIdentityRowType(item)==='COMMENT',
-            hadPhone: hasPhoneIcon(item)
+            customer: ident ? { page: ident.page, customer: ident.customer } : null,
+            isComment: rowType === 'COMMENT' || (!rowType && storeType === 'COMMENT'),
+            hadPhone: hasPhoneIcon(item),
+            identityFrom: pair ? 'row' : (ident?.from || 'none')
         };
     }
     function getSelectedPhoneTarget(expected) {
@@ -4023,7 +4044,7 @@
     }
     // Only fixed codes are transmitted. Never transmit the conversation, URL or customer.
     function previewReady(){
-        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.32'}))}catch{}
+        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.33'}))}catch{}
     }
     addManagedEventListener(window,'pkd-chia-ping',previewReady,false);
     previewReady();
@@ -4439,7 +4460,15 @@
         phoneTarget ||= snapshotPhoneTarget(claimedConversation);
         const expectedName = phoneTarget;
         if(phoneTarget)phoneTarget.isComment=false;
-        const nameOk = await ensureOpenedNameMatches(claimedConversation, flowId, gen, phoneTarget);
+        let nameOk = await ensureOpenedNameMatches(claimedConversation, flowId, gen, phoneTarget);
+        if(!nameOk && phoneTarget && !phoneTarget.customer){
+            const late = identityFallback(claimedConversation);
+            if(late){
+                phoneTarget.customer = { page: late.page, customer: late.customer };
+                phoneTarget.identityFrom = late.from;
+                nameOk = await ensureOpenedNameMatches(claimedConversation, flowId, gen, phoneTarget);
+            }
+        }
         if(!nameOk){
             rememberSkipKey(getF1ItemKey(claimedConversation));
             console.warn('[Pancake Auto] Flow',flowId,'không xác minh được khách sau khi mở, chưa gửi.');
@@ -4489,14 +4518,23 @@
         clonePreviewProof = null;
 
         if(phoneTarget)phoneTarget.isComment=true;
-        const nameOk=await ensureOpenedNameMatches(claimedConversation,flowId,gen,phoneTarget);
+        let nameOk=await ensureOpenedNameMatches(claimedConversation,flowId,gen,phoneTarget);
+        if(!nameOk && phoneTarget && !phoneTarget.customer){
+            // 2.0.33: dòng chat không lộ danh tính -> bù từ store/URL/khoá dòng, không bỏ comment.
+            const late=identityFallback(claimedConversation);
+            if(late){
+                phoneTarget.customer={page:late.page,customer:late.customer};
+                phoneTarget.identityFrom=late.from;
+                nameOk=await ensureOpenedNameMatches(claimedConversation,flowId,gen,phoneTarget);
+            }
+        }
         if(!nameOk||!phoneTarget?.customer){
             // 2.0.28: chưa gửi gì nên không cần giữ khách / tắt cả F1 vì một comment lạ.
             const key=getF1ItemKey(claimedConversation);
             if(key)rememberSkipKey(key);
             notice(null,'Chưa xác nhận được page và khách của comment này — bỏ qua, F1 chạy tiếp.',7000);
             console.warn('[Pancake Auto] PREVIEW-STOP NAME_UNVERIFIED ·',
-                `page=${phoneTarget?.customer?.page||'-'} customer=${phoneTarget?.customer?.customer||'-'} nameOk=${nameOk}`,
+                `page=${phoneTarget?.customer?.page||'-'} customer=${phoneTarget?.customer?.customer||'-'} nameOk=${nameOk} nguồn=${phoneTarget?.identityFrom||'none'}`,
                 '→ chưa gửi gì, bỏ comment này và chạy tiếp (không tắt F1).');
             return 'skipped';
         }
