@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.17-notification-shield
-// @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; tự dọn thông báo đánh dấu chưa đọc bị lặp.
+// @version      1.93.12.16-safe-api-liveclip-fast
+// @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
 // @match        https://pages.fm/*
@@ -59,93 +59,10 @@
   if (window.__BOTFAKE_TAB_CLIPBOARD_ACTIVE__ || !botfakeClaimSlot('lite')) return;
   window.__BOTFAKE_TAB_CLIPBOARD_ACTIVE__ = true;
 
-  /* [v1.93.12.17] DỌN THÔNG BÁO ĐÁNH DẤU CHƯA ĐỌC BỊ LẶP
-   * Pancake dùng Ant Design để dựng notification ở một portal dưới <body>. Khi thao tác đánh dấu
-   * chưa đọc bị phát nhiều lần, portal giữ lại cả chồng notice và che gần hết màn hình. Không nên
-   * tắt mọi thông báo thành công (vì các thông báo khác vẫn hữu ích), nên chỉ dọn notice success
-   * có nội dung đánh dấu chưa đọc. Observer chạy từ document-start để bắt cả notice được tạo sau đó. */
-  function installNotificationShield() {
-    const FLAG = '__BOTFAKE_NOTIFICATION_SHIELD__';
-    if (window[FLAG]) return;
-    window[FLAG] = true;
-
-    const noticeSelector = '.ant-notification-notice';
-    const unreadSuccessText = /(?:đánh dấu\s+chưa đọc|marked\s+(?:as\s+)?unread|unread\s+success)/i;
-
-    const isUnreadSuccessNotice = (notice) => {
-      if (!notice || !notice.classList || !notice.classList.contains('notification-success')) return false;
-      const text = String(notice.textContent || '').replace(/\s+/g, ' ').trim();
-      return unreadSuccessText.test(text);
-    };
-
-    const dismiss = (notice) => {
-      if (!isUnreadSuccessNotice(notice)) return false;
-      const wrapper = (notice.closest && notice.closest('.ant-notification-notice-wrapper')) || notice;
-      if (!wrapper || wrapper.getAttribute('data-botfake-dismissed') === '1') return false;
-      wrapper.setAttribute('data-botfake-dismissed', '1');
-      // Xóa cả wrapper để Ant Design không còn phần tử đang transform phủ lên giao diện.
-      try { wrapper.remove(); } catch (e) {
-        try { if (wrapper.parentNode) wrapper.parentNode.removeChild(wrapper); } catch (e2) { /* ignore */ }
-      }
-      return true;
-    };
-
-    const scan = (root) => {
-      if (!root || !root.querySelectorAll) return 0;
-      let removed = 0;
-      root.querySelectorAll(noticeSelector).forEach((notice) => {
-        if (dismiss(notice)) removed++;
-      });
-      return removed;
-    };
-
-    const attach = () => {
-      const root = document.documentElement;
-      if (!root) return;
-      scan(root);
-
-      if (typeof MutationObserver !== 'function') return;
-      const observer = new MutationObserver((records) => {
-        const candidates = new Set();
-        records.forEach((record) => {
-          // Bắt cả trường hợp notice được thêm hoàn chỉnh lẫn trường hợp React thêm text sau đó.
-          const target = record.target;
-          let el = target && target.nodeType === 1 ? target : (target && target.parentElement);
-          if (el) {
-            const parentNotice = el.closest && el.closest(noticeSelector);
-            if (parentNotice) candidates.add(parentNotice);
-            if (el.matches && el.matches(noticeSelector)) candidates.add(el);
-            if (el.querySelectorAll) el.querySelectorAll(noticeSelector).forEach((n) => candidates.add(n));
-          }
-          Array.from(record.addedNodes || []).forEach((node) => {
-            let child = node && node.nodeType === 1 ? node : (node && node.parentElement);
-            if (!child) return;
-            const parentNotice = child.closest && child.closest(noticeSelector);
-            if (parentNotice) candidates.add(parentNotice);
-            if (child.matches && child.matches(noticeSelector)) candidates.add(child);
-            if (child.querySelectorAll) child.querySelectorAll(noticeSelector).forEach((n) => candidates.add(n));
-          });
-        });
-        candidates.forEach(dismiss);
-      });
-      observer.observe(root, { childList: true, subtree: true });
-
-      // Cho phép dọn ngay các notice đang có nếu người dùng muốn gọi thủ công từ DevTools.
-      try {
-        window.__BOTFAKE_CLEAR_UNREAD_NOTIFICATIONS__ = () => scan(root);
-      } catch (e) { /* ignore */ }
-    };
-
-    if (document.documentElement) attach();
-    else document.addEventListener('DOMContentLoaded', attach, { once: true });
-  }
-
-  installNotificationShield();
-
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.17-NOTIFICATION-SHIELD'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.16-SAFE-API-LIVECLIP-FAST'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
