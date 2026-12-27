@@ -362,3 +362,31 @@ Tổng: `ghim` 13 + `noident` 17 + `ident` 7 + `store` 13 + `api` 8 = **58/58 PA
 | mở **con khác** → `storeMatchesCustomer=false`, `other`, `waitPhoneTarget='OTHER'`, **0 click ghim** | PASS |
 
 `all.js` **26/26 PASS** (hồi quy: store cùng thang id, mù danh tính, gắn thẻ API 3 lần, twoTagsOnly, API lỗi → bấm nút, ghim đúng/khác khách, đọc bù danh tính từ preview, `processComment` không dừng vì danh tính).
+
+---
+
+# Vòng 10 — 2.0.37: ghim vẫn nhầm con khác — do khung "Thông tin hội thoại" còn nội dung CŨ
+
+## Kiểm tra lại từ đầu (theo yêu cầu)
+1. Ghim **không có API**: quét toàn bộ 17 file HAR, endpoint hội thoại chỉ có `toggle_tag`, `mark_unread`, `messages`, `fill_admin_name`… **không có** `pin`/`bookmark`. ⇒ Ghim là **click UI** trên hội thoại đang mở.
+2. Nên sai ở 3 chỗ: (a) đang mở con khác, (b) **khung Thông tin hội thoại đang hiển thị khách của hội thoại TRƯỚC** (antd Drawer giữ DOM, nội dung cập nhật sau → bấm ngay là ghim con cũ), (c) nút bookmark bị lấy từ **drawer khác** đang còn mounted.
+3. 2.0.35/2.0.36 chỉ kiểm "hội thoại đang mở đúng chưa" — **không kiểm nội dung drawer**, nên vẫn ghim con cũ. Đây là lỗi thật.
+
+## Đã sửa
+- `avatarPsidOf()` đọc PSID avatar của **dòng** và của **drawer** (cùng thang id, so được chính xác).
+- `infoDrawerShowsTarget()`: drawer chỉ được coi là đúng khi **avatar trùng PSID với dòng cần ghim**; không có avatar thì so **tên khách** trong drawer. Chờ tới 2,5 s cho drawer cập nhật; **không khớp → không click**, log rõ `dòng=<psid> · drawer=<psid>`.
+- `getPhoneBookmarkStateIn(drawer)`: chỉ lấy nút bookmark **trong đúng drawer vừa xác minh** (không quét toàn trang) → không thể bấm nút của drawer khác.
+- `rowLooksPinned()`: dòng đã có `is-pinned`/`img.pinned-icon` thì **coi như xong, không click** (click nữa là BỎ ghim).
+- Sau khi click: xác nhận lại **trên chính dòng** (`is-pinned`); nếu drawer bật mà dòng không hiện ghim thì cảnh báo kèm danh sách dòng đang có dấu ghim.
+- Đóng drawer cũ: chờ thật sự đóng (`!openInfoDrawer()`) rồi mới mở lại.
+- Log mới: `PHONE · ghim <cid> · dòng=<psid> · drawer=<psid>`.
+- Clone list khi mù danh tính: chỉ nhận dòng khớp **khoá hội thoại** hoặc khi clone list **chỉ có đúng 1 dòng** (trước đây nhận mọi dòng MESS → có thể ghim nhầm).
+
+## Test (jsdom)
+`drawer.js` **8/8 PASS**:
+- drawer còn khách CŨ (psid khác) → **0 click**, trả `false`.
+- drawer cập nhật đúng khách sau 500 ms → **có click**, trả `true`.
+- dòng đã `is-pinned` → **không click lại**, trả `true`.
+- drawer không có avatar + sai tên → chặn; đúng tên → cho phép.
+
+Hồi quy: `haispace.js` 16/16, `all.js` 26/26 ⇒ **50/50 PASS**.

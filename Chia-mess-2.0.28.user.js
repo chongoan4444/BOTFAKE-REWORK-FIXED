@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pancake - chia mess 2
 // @namespace    https://tampermonkey.net/
-// @version      2.0.36
+// @version      2.0.37
 // @description  Tự bookmark hội thoại có SĐT (phone-green.svg). Bản gọn: lọc câu rác, lọc page, bỏ chờ, chờ, giãn thẻ, xoay thẻ tên. F1/F2 cmt bấm nút comment dưới cùng. Bắt cmt đẩy: F1 bắt inbox theo snippet kể cả đã đọc; CMT khách mới đẩy preview, khách cũ vào clone chỉ gửi /., không gắn thẻ. Không chạy cùng script Pancake khác.
 // @match        https://pancake.vn/*
 // @match        https://*.pancake.vn/*
@@ -2596,6 +2596,57 @@
             .map(b => phoneButtonState(b, PHONE_BOOKMARK_OFF, PHONE_BOOKMARK_ON)).filter(Boolean);
         return matches.length === 1 ? matches[0] : null;
     }
+    // ===== 2.0.37: GHIM PHẢI VÀO ĐÚNG DÒNG =====
+    // Khung "Thông tin hội thoại" (antd drawer) giữ lại nội dung của hội thoại TRƯỚC trong lúc
+    // tải hội thoại mới -> bấm bookmark ngay là ghim con cũ. Phải đối chiếu avatar của drawer
+    // với avatar của chính dòng cần ghim, và xác nhận lại trên dòng sau khi bấm.
+    function avatarPsidOf(root) {
+        if (!root || typeof root.querySelectorAll !== 'function') return '';
+        for (const img of root.querySelectorAll('img[class*="customer-avatar-"], img[src*="/avatar/"]')) {
+            const cls = String(img.getAttribute('class') || '').match(/customer-avatar-(\d+)/);
+            if (cls && identityId(cls[1])) return cls[1];
+            const src = String(img.getAttribute('src') || '').match(/\/avatar\/(\d+)/);
+            if (src && identityId(src[1])) return src[1];
+        }
+        return '';
+    }
+    function phoneTargetRow(expected) {
+        const row = expected?.rowItem;
+        if (row && row.isConnected) return row;
+        const sel = [...getConversationItems(), ...getCloneItems()].filter(r => r.matches(PHONE_SELECTED_SELECTOR));
+        return sel.length === 1 ? sel[0] : null;
+    }
+    function rowLooksPinned(row) {
+        if (!row || !row.isConnected) return false;
+        if (row.classList && row.classList.contains('is-pinned')) return true;
+        return !!row.querySelector('img.pinned-icon');
+    }
+    function openInfoDrawer() {
+        return document.querySelector('#conversation-info-container .conversation-info-drawer.ant-drawer-open');
+    }
+    function infoDrawerShowsTarget(expected) {
+        const drawer = openInfoDrawer();
+        if (!drawer) return false;
+        const row = phoneTargetRow(expected);
+        const want = avatarPsidOf(row);
+        if (want) {
+            const got = avatarPsidOf(drawer);
+            if (got) return got === want;   // so bằng PSID avatar (cùng thang id)
+        }
+        // Không có avatar để so -> so tên khách của dòng với nội dung drawer.
+        const name = getListConversationName(row) || normalizeText(expected?.name || '');
+        if (!name) return true;             // không có gì để so -> không chặn
+        const txt = normalizeText(drawer.textContent || '');
+        if (!txt) return true;
+        return txt.includes(name);
+    }
+    // 2.0.37: chỉ lấy nút bookmark TRONG đúng khung vừa xác minh (không quét toàn trang).
+    function getPhoneBookmarkStateIn(drawer) {
+        if (!drawer) return null;
+        const matches = Array.from(drawer.querySelectorAll('.info-actions-row .dynamic-overflow-list > .dynamic-overflow-list__item > .info-action-btn'))
+            .map(b => phoneButtonState(b, PHONE_BOOKMARK_OFF, PHONE_BOOKMARK_ON)).filter(Boolean);
+        return matches.length === 1 ? matches[0] : null;
+    }
     async function ensurePhoneBookmark(expected, flowId, gen) {
         const selectionMatches = () => expected?.cloneKey ? cloneSelectionMatches(expected) : !!getSelectedPhoneTarget(expected);
         const check = () => {
@@ -2613,6 +2664,8 @@
             return value;
         };
         check();
+        const targetRow = phoneTargetRow(expected);
+        if (rowLooksPinned(targetRow)) return true; // 2.0.37: dòng đã ghim -> xong, không click nữa
         let info = await waitState(getPhoneInfoState);
         if (!info) throw new Error('PHONE: không thấy nút Thông tin hội thoại có SVG hợp lệ.');
         if (info.on) {
@@ -2620,8 +2673,13 @@
             // để chắc chắn đang thao tác trên đúng hội thoại (tránh ghim nhầm con khác).
             check();
             if (!nativeTagClick(info.button)) throw new Error('PHONE: không đóng được thông tin hội thoại cũ.');
-            info = await waitState(() => { const st = getPhoneInfoState(); return st && !st.on ? st : null; });
-            if (!info) throw new Error('PHONE: nút thông tin chưa tắt để mở lại cho đúng hội thoại.');
+            const closed = await waitFor(() => {
+                const st = getPhoneInfoState();
+                return (!openInfoDrawer() || (st && !st.on)) ? true : null;
+            }, 1500, gen);
+            if (!closed) throw new Error('PHONE: không đóng được khung thông tin cũ để mở lại.');
+            info = await waitState(getPhoneInfoState);
+            if (!info) throw new Error('PHONE: nút thông tin đã thay đổi.');
         }
         if (!info.on) {
             check();
@@ -2631,19 +2689,37 @@
             info = await waitState(() => { const st = getPhoneInfoState(); return st?.on ? st : null; });
             if (!info) throw new Error('PHONE: nút thông tin chưa chuyển sang SVG bật.');
         }
-        let mark = await waitState(getPhoneBookmarkState);
-        if (!mark) throw new Error('PHONE: không thấy duy nhất một nút bookmark thật.');
+        // 2.0.37: drawer phải là của ĐÚNG khách trong dòng cần ghim.
+        const drawerOk = await waitFor(() => infoDrawerShowsTarget(expected) ? true : null, 2500, gen);
+        if (!drawerOk) {
+            throw new Error('PHONE: khung thông tin chưa phải khách của dòng cần ghim (dòng='
+                + (avatarPsidOf(targetRow) || '?') + ' · drawer=' + (avatarPsidOf(openInfoDrawer()) || '?')
+                + ') -> không click.');
+        }
+        let mark = await waitState(() => getPhoneBookmarkStateIn(openInfoDrawer()));
+        if (!mark) throw new Error('PHONE: không thấy duy nhất một nút bookmark thật trong khung thông tin.');
         check();
-        mark = getPhoneBookmarkState();
+        mark = getPhoneBookmarkStateIn(openInfoDrawer());
         if (!mark) throw new Error('PHONE: nút bookmark đã thay đổi.');
         if (mark.on) {
 
             return true;
         }
+        console.info('[Pancake Auto] PHONE · ghim', expected?.key || '-',
+            '· dòng=' + (avatarPsidOf(targetRow) || '?'), '· drawer=' + (avatarPsidOf(openInfoDrawer()) || '?'));
         // Chỉ một click native. Không retry click toggle mù khi UI/API phản hồi chậm.
         if (!nativeTagClick(mark.button)) throw new Error('PHONE: không click được bookmark.');
-        const confirmed = await waitState(() => { const st = getPhoneBookmarkState(); return st?.on ? st : null; });
+        const confirmed = await waitState(() => { const st = getPhoneBookmarkStateIn(openInfoDrawer()); return st?.on ? st : null; });
         if (!confirmed) throw new Error('PHONE: đã click nhưng chưa xác nhận SVG bookmark bật; không click lại.');
+        // 2.0.37: xác nhận trên chính DÒNG (drawer có thể đã bật nhầm con khác).
+        const pinned = await waitFor(() => rowLooksPinned(targetRow) ? true : null, 1500, gen);
+        if (!pinned) {
+            const pinnedNow = [...getConversationItems(), ...getCloneItems()].filter(rowLooksPinned)
+                .map(r => getIdentityRowKey(r) || getListConversationName(r)).slice(0, 5);
+            console.warn('[Pancake Auto] PHONE · drawer báo đã ghim nhưng dòng chưa hiện dấu ghim, kiểm tra lại:',
+                expected?.key || (expected?.customer && expected.customer.page + '_' + expected.customer.customer),
+                '· các dòng đang có dấu ghim:', pinnedNow);
+        }
 
         return true;
     }
@@ -4177,7 +4253,7 @@
     }
     // Only fixed codes are transmitted. Never transmit the conversation, URL or customer.
     function previewReady(){
-        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.36'}))}catch{}
+        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.37'}))}catch{}
     }
     addManagedEventListener(window,'pkd-chia-ping',previewReady,false);
     previewReady();
@@ -4975,7 +5051,12 @@
         const envelope = item.querySelector('img[src*="envelope.svg"], img[src*="envelope-selected.svg"]');
         if (!envelope) return false;
         // 2.0.34: chưa đọc được danh tính -> dùng dòng MESS duy nhất trong clone list.
-        if (cloneCustomer?.anon) return true;
+        if (cloneCustomer?.anon) {
+            // 2.0.37: mù danh tính thì chỉ nhận khi biết khoá hội thoại, hoặc clone list chỉ có đúng 1 dòng.
+            const key = String(cloneCustomer.customer || '');
+            if (/^\d{5,30}_\d{5,30}$/.test(key)) return getIdentityRowKey(item) === key;
+            return getCloneItems().length === 1;
+        }
         return sameCustomer(cloneCustomer,rowCustomer(item));
     }
     function findCloneMess() {
