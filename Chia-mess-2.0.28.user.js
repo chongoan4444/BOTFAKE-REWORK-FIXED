@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pancake - chia mess 2
 // @namespace    https://tampermonkey.net/
-// @version      2.0.33
+// @version      2.0.34
 // @description  Tự bookmark hội thoại có SĐT (phone-green.svg). Bản gọn: lọc câu rác, lọc page, bỏ chờ, chờ, giãn thẻ, xoay thẻ tên. F1/F2 cmt bấm nút comment dưới cùng. Bắt cmt đẩy: F1 bắt inbox theo snippet kể cả đã đọc; CMT khách mới đẩy preview, khách cũ vào clone chỉ gửi /., không gắn thẻ. Không chạy cùng script Pancake khác.
 // @match        https://pancake.vn/*
 // @match        https://*.pancake.vn/*
@@ -225,8 +225,27 @@
     function apiJson(raw) {
         try { return typeof raw === 'string' ? JSON.parse(raw) : raw; } catch { return null; }
     }
+    // 2.0.34: khi chưa đọc được page/khách (DOM không lộ, store không có) thì đọc từ chính
+    // request gửi preview của app. Nhận xong là mọi bước sau (preview, clone, thẻ) dùng danh tính thật.
+    function adoptAttemptIdentity(attempt, page, fromId) {
+        const p = identityId(page), psid = identityId(fromId);
+        if (!attempt || !attempt.customer || !p || !psid) return null;
+        const c = attempt.customer;
+        c.page = p; c.customer = psid; delete c.anon;
+        attempt.identityFrom = 'api';
+        const nextKey = previewAttemptKey(c, attempt.commentId);
+        if (nextKey && nextKey !== attempt.key) {
+            if (unresolvedPreviewAttempts.get(attempt.key) === attempt) unresolvedPreviewAttempts.delete(attempt.key);
+            attempt.key = nextKey;
+            unresolvedPreviewAttempts.set(nextKey, attempt);
+        }
+        console.info('[Pancake Auto] Đã đọc page/khách từ API:', p + '_' + psid);
+        return c;
+    }
     function observePreviewRequest(route, method, body, attempt) {
-        if (!route || !attempt || method !== 'POST' || route.kind !== 'messages' || route.page !== attempt.customer.page) return null;
+        if (!route || !attempt || method !== 'POST' || route.kind !== 'messages') return null;
+        const anonymous = !!attempt.customer?.anon;
+        if (!anonymous && route.page !== attempt.customer.page) return null;
         let data = apiJson(body);
         try {
             if (typeof body === 'string' && !data && body.includes('=')) body = new URLSearchParams(body);
@@ -240,6 +259,7 @@
             }
         } catch { return null; }
         if (!data || data.action !== 'private_replies') return null;
+        if (anonymous) adoptAttemptIdentity(attempt, route.page, data.from_id);
         if (identityId(data.from_id)!==attempt.customer.customer){
             apiTrace(attempt,'FROM_MISMATCH');return null;
         }
@@ -341,7 +361,7 @@
                 const proof = clonePreviewProof;
                 const started = Date.now();
                 let match = null, bodyPromise = null;
-                if (route?.kind === 'messages' && method === 'POST' && attempt && route.page === attempt.customer.page) {
+                if (route?.kind === 'messages' && method === 'POST' && attempt && (attempt.customer?.anon || route.page === attempt.customer.page)) {
                     if (init?.body != null) match = observePreviewRequest(route, method, init.body, attempt);
                     else if (init?.body == null && typeof Request !== 'undefined' && input instanceof Request) {
                         try { const copy = input.clone();
@@ -2498,6 +2518,16 @@
         }
         return null;
     }
+    // 2.0.34: không đọc được danh tính vẫn phải chạy đủ quy trình -> dùng khoá sổ sách nội bộ.
+    let anonIdentitySeq = 0;
+    function bookkeepingCustomer(item, target) {
+        const c = target?.customer;
+        if (c && !c.anon && identityId(c.page) && identityId(c.customer)) return c;
+        const late = identityFallback(item);
+        if (late) return { page: late.page, customer: late.customer };
+        const key = getIdentityRowKey(item) || (item ? getF1ItemKey(item) : '') || ('anon-' + (++anonIdentitySeq));
+        return { page: 'anon', customer: String(key), anon: true };
+    }
     function snapshotPhoneTarget(item) {
         if (!item) return null;
         const pair = rowCustomer(item);
@@ -2516,9 +2546,13 @@
     }
     function getSelectedPhoneTarget(expected) {
         // 2.0.32: store trước (không cần dòng chat hiển thị); DOM chỉ dùng khi không có store.
-        if(customerStatus(expected,!!expected.isComment)!=='OK')return null;
-        const byStore=storeMatchesCustomer(expected?.customer);
+        // 2.0.34: chưa đọc được danh tính -> trả target để luồng đi tiếp (không chặn).
+        if(String(customerStatus(expected,!!expected?.isComment)).endsWith('CONFLICT'))return null;
+        const customer=expected?.customer;
+        if(!customer||customer.anon||!identityId(customer.page)||!identityId(customer.customer))return expected||true;
+        const byStore=storeMatchesCustomer(customer);
         if(byStore===true)return expected?.rowItem||getConversationItems().find(row=>row.matches(PHONE_SELECTED_SELECTOR))||expected||true;
+        if(byStore===null)return expected||true;
         return getConversationItems().find(row=>row.matches(PHONE_SELECTED_SELECTOR))||null;
     }
     function phoneButtonState(button, offPath, onPath) {
@@ -2714,8 +2748,9 @@
     }
     async function ensureOpenedNameMatches(item,flowId,gen,snapshot=null){
         const target=snapshot||snapshotPhoneTarget(item);
-        if(!target)return false;
+        if(!target)return true; // 2.0.34: không có dữ liệu để so -> không chặn
         const started=performance.now();
+        if(!target.customer||target.customer.anon){ warnNoIdentityOnce(); return true; }
         let why='NO_TARGET';
         while(!destroyed&&performance.now()-started<CONFIG.WAIT_NAME_MATCH_MS){
             if(gen!==null)assertNotAborted(gen);
@@ -2730,7 +2765,7 @@
         // 2.0.32: không dùng getSelectedPhoneTarget/header nữa, chỉ so với store.
         if (gen !== null) assertNotAborted(gen);
         const customer = expected?.customer || null;
-        if (!customer) return; // không có thông tin khách -> không chặn
+        if (!customer || customer.anon) return; // không có thông tin khách -> không chặn
         const ok = storeMatchesCustomer(customer);
         if (ok === null) { warnNoStoreOnce(); return; }
         if (!ok) throw new Error('Hội thoại đang mở khác khách mục tiêu (store): ' +
@@ -3154,6 +3189,7 @@
     }
     function storeMatchesCustomer(customer){
         if(!customer)return null;
+        if(customer.anon)return null; // 2.0.34: danh tính tạm -> coi như chưa đọc được
         const st=storeConversation();
         if(!st)return null;
         const want=`${customer.page}_${customer.customer}`;
@@ -3253,11 +3289,13 @@
     }
     async function executeTaggingLenient(gen=null,options={}){
         const target=options.expectedName, flow=options.flowId, two=!!options.twoTagsOnly;
-        if(!target?.customer)throw Error('Chưa xác định khách để gắn thẻ.');
+        if(!target)throw Error('Thiếu dữ liệu để gắn thẻ.');
         delete target.sendTags; // không dùng lớp kiểm tra chặt phía sau
         if(gen!==null)assertNotAborted(gen);
+        // 2.0.34: chưa đọc được page/khách thì bỏ qua API, bấm nút như thường (vẫn đủ 24/25/tên).
+        const hasIds=!!(identityId(target.customer?.page)&&identityId(target.customer?.customer))&&!target.customer?.anon;
         // 2.0.31: gắn thẻ bằng API trước -> không cần chat hiển thị, không xác minh DOM.
-        if(CONFIG.TAG_API){
+        if(CONFIG.TAG_API&&hasIds){
             try{ if(await tagViaApi(target,gen,{twoTagsOnly:two}))return; }
             catch(e){ if(isAbortError(e))throw e; console.warn('[Pancake Auto] TAG-API · bỏ qua, chuyển sang bấm nút:',e.message||e); }
         }
@@ -3267,7 +3305,7 @@
     // Đường dự phòng: bấm nút trên thanh thẻ (dùng khi không có store hoặc API lỗi).
     async function tagByClicking(target,gen,opts){
         const flow=opts.flowId, two=!!opts.twoTagsOnly;
-        const page=String(target.customer.page);
+        const page=String(target?.customer?.page||''); // 2.0.34: có thể chưa đọc được page
         const guard=()=>{ if(gen!==null)assertNotAborted(gen); }; // 2.0.31: bỏ xác minh DOM
         const gapMs=()=>Math.max(0,getTagBetweenMs());
         guard();
@@ -3351,6 +3389,8 @@
     }
     async function executeTaggingOnly(gen=null,options={}){
         const target=options.expectedName, flow=options.flowId, two=!!options.twoTagsOnly;
+        // 2.0.34: chưa đọc được page/khách -> vẫn chạy, dùng đường bấm nút (không chặn).
+        if(!target?.customer||target.customer.anon)return executeTaggingLenient(gen,options);
         if(!target?.customer)throw Error('Chưa xác định khách để gắn thẻ.');
         delete target.sendTags;
         const generation=saleRevision;
@@ -4022,11 +4062,17 @@
         if(!pair || (a.customer&&a.customer!==pair.customer))return null;
         return pair;
     }
+    let noIdentityWarned=false;
+    function warnNoIdentityOnce(){
+        if(noIdentityWarned)return;
+        noIdentityWarned=true;
+        console.info('[Pancake Auto] Chưa đọc được page/khách của hội thoại → vẫn chạy đủ quy trình, không chặn.');
+    }
     function customerStatus(expected,comment,allowHeaderOnly=false){
         const target=expected?.customer;
-        if(!target)return 'NO_TARGET';
-        if(expected.panel && expected.panel.nav!==commentNavigation)return 'NAV_CONFLICT';
-        // 2.0.32: bỏ hẳn xác minh DOM (.selected-customer, dòng .selected, tên header).
+        if(expected?.panel && expected.panel.nav!==commentNavigation)return 'NAV_CONFLICT';
+        // 2.0.32: bỏ hẳn xác minh DOM. 2.0.34: chưa đọc được danh tính -> OK, chạy tiếp.
+        if(!target||target.anon||!identityId(target.page)||!identityId(target.customer)){ warnNoIdentityOnce(); return 'OK'; }
         const ok=storeMatchesCustomer(target);
         if(ok===null){ warnNoStoreOnce(); return 'OK'; } // không đọc được store -> không chặn
         if(!ok)return 'CUSTOMER_CONFLICT';
@@ -4044,7 +4090,7 @@
     }
     // Only fixed codes are transmitted. Never transmit the conversation, URL or customer.
     function previewReady(){
-        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.33'}))}catch{}
+        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.34'}))}catch{}
     }
     addManagedEventListener(window,'pkd-chia-ping',previewReady,false);
     previewReady();
@@ -4457,7 +4503,8 @@
     }
     async function processMess(flowId, gen = null, phoneTarget = null) {
         if (destroyed) return 'done';
-        phoneTarget ||= snapshotPhoneTarget(claimedConversation);
+        phoneTarget ||= snapshotPhoneTarget(claimedConversation)
+            || { phoneTarget: true, key: '', name: '', customer: null, isComment: false, hadPhone: false, identityFrom: 'none' };
         const expectedName = phoneTarget;
         if(phoneTarget)phoneTarget.isComment=false;
         let nameOk = await ensureOpenedNameMatches(claimedConversation, flowId, gen, phoneTarget);
@@ -4471,9 +4518,11 @@
         }
         if(!nameOk){
             rememberSkipKey(getF1ItemKey(claimedConversation));
-            console.warn('[Pancake Auto] Flow',flowId,'không xác minh được khách sau khi mở, chưa gửi.');
+            console.warn('[Pancake Auto] Flow',flowId,'hội thoại đang mở là khách khác, chưa gửi.');
             return 'skipped';
         }
+        if(!phoneTarget.customer)phoneTarget.customer=bookkeepingCustomer(claimedConversation,phoneTarget);
+        expectedName.customer=phoneTarget.customer;
         if (sendWaitMs > 0) {
             if (gen !== null) await abortableSleep(sendWaitMs, gen); else await sleep(sendWaitMs);
         }
@@ -4509,7 +4558,8 @@
     async function processComment(flowId, gen = null, options = null) {
         if (destroyed) return 'done';
         const ignoreOccupied = !!(options && options.ignoreOccupied);
-        const phoneTarget = options?.phoneTarget || snapshotPhoneTarget(claimedConversation);
+        const phoneTarget = options?.phoneTarget || snapshotPhoneTarget(claimedConversation)
+            || { phoneTarget: true, key: '', name: '', customer: null, isComment: true, hadPhone: false, identityFrom: 'none' };
         // Chế độ được chốt ở điểm gọi F1/F2, không đọc nút khác giữa lượt.
         const mode = options?.mode ?? COMMENT_MODE.FULL;
         const catchPushByHistory = mode === COMMENT_MODE.HISTORY;
@@ -4519,8 +4569,8 @@
 
         if(phoneTarget)phoneTarget.isComment=true;
         let nameOk=await ensureOpenedNameMatches(claimedConversation,flowId,gen,phoneTarget);
-        if(!nameOk && phoneTarget && !phoneTarget.customer){
-            // 2.0.33: dòng chat không lộ danh tính -> bù từ store/URL/khoá dòng, không bỏ comment.
+        if(!nameOk && !phoneTarget.customer){
+            // 2.0.33: dòng chat không lộ danh tính -> bù từ store/URL/khoá dòng.
             const late=identityFallback(claimedConversation);
             if(late){
                 phoneTarget.customer={page:late.page,customer:late.customer};
@@ -4528,23 +4578,21 @@
                 nameOk=await ensureOpenedNameMatches(claimedConversation,flowId,gen,phoneTarget);
             }
         }
-        if(!nameOk||!phoneTarget?.customer){
-            // 2.0.28: chưa gửi gì nên không cần giữ khách / tắt cả F1 vì một comment lạ.
+        if(!nameOk){
+            // 2.0.34: chỉ dừng khi ĐỌC ĐƯỢC và biết chắc hội thoại đang mở là khách khác.
             const key=getF1ItemKey(claimedConversation);
             if(key)rememberSkipKey(key);
-            notice(null,'Chưa xác nhận được page và khách của comment này — bỏ qua, F1 chạy tiếp.',7000);
-            console.warn('[Pancake Auto] PREVIEW-STOP NAME_UNVERIFIED ·',
-                `page=${phoneTarget?.customer?.page||'-'} customer=${phoneTarget?.customer?.customer||'-'} nameOk=${nameOk} nguồn=${phoneTarget?.identityFrom||'none'}`,
-                '→ chưa gửi gì, bỏ comment này và chạy tiếp (không tắt F1).');
+            notice(null,'Hội thoại đang mở là khách khác — bỏ comment này, F1 chạy tiếp.',7000);
+            console.warn('[Pancake Auto] PREVIEW-STOP CUSTOMER_CONFLICT ·',
+                `page=${phoneTarget?.customer?.page||'-'} customer=${phoneTarget?.customer?.customer||'-'}`,
+                '→ hội thoại đang mở không phải khách của comment này.');
             return 'skipped';
         }
+        // 2.0.34: không đọc được page/khách vẫn chạy đủ quy trình; danh tính sẽ được đọc bù
+        // từ store/URL/khoá dòng, hoặc từ request preview của chính app (adoptAttemptIdentity).
+        if(!phoneTarget.customer)phoneTarget.customer=bookkeepingCustomer(claimedConversation,phoneTarget);
         if (!pushThisComment) {
             cloneCustomer = phoneTarget.customer;
-            if (!cloneCustomer) {
-                console.warn(`[Pancake Auto] Flow ${flowId}: CMT không có page/customer ID; dừng để tránh gắn thẻ nhầm khách.`);
-                return 'skipped';
-            }
-
         }
         const previewCustomer = cloneCustomer || phoneTarget.customer;
         const itemKey=phoneTarget.key||'customer-'+previewCustomer.customer;
@@ -4825,7 +4873,10 @@
         if (!item || !item.isConnected || !list || !list.contains(item)) return false;
         if (hasCommentPath(item) || hasRequiredCommentImage(item) || hasAnyCommentImage(item)) return false;
         const envelope = item.querySelector('img[src*="envelope.svg"], img[src*="envelope-selected.svg"]');
-        return !!envelope && sameCustomer(cloneCustomer,rowCustomer(item));
+        if (!envelope) return false;
+        // 2.0.34: chưa đọc được danh tính -> dùng dòng MESS duy nhất trong clone list.
+        if (cloneCustomer?.anon) return true;
+        return sameCustomer(cloneCustomer,rowCustomer(item));
     }
     function findCloneMess() {
         const candidates = getCloneItems().filter(isCloneMess);
@@ -4834,6 +4885,12 @@
     }
     function cloneSelectionMatches(expected) {
         if (isPreviewPanelOpen()) return false;
+        // 2.0.34: chưa đọc được danh tính -> chấp nhận khi clone list chỉ có một dòng MESS.
+        if (expected?.customer?.anon) {
+            const messRows = [...getCloneItems(), ...getConversationItems()].filter(i =>
+                i && i.querySelector('img[src*="envelope.svg"], img[src*="envelope-selected.svg"]'));
+            return messRows.length <= 1;
+        }
         // 2.0.32: store là nguồn chính (không cần dòng clone hiển thị/được tô sáng).
         const byStore = storeMatchesCustomer(expected?.customer);
         if (byStore === true) return true;
@@ -5625,11 +5682,13 @@
             assertNotAborted(generation);
 
             // 2.0.31: F3 không xác minh bằng DOM nữa. Thứ tự: dòng chat đang chọn -> store -> URL.
-            const manualTarget=snapshotPhoneTarget(getOpenedConversationItem())||tagTargetFromStore();
+            let manualTarget=snapshotPhoneTarget(getOpenedConversationItem())||tagTargetFromStore();
             if(!manualTarget?.customer){
-                notice(null,'F3 · Chưa lấy được page/khách (store + URL đều trống). Mở chat đó 1 lần rồi bấm F3 lại.',6000);
-                console.warn('[Pancake Auto] Flow',flowId,'F3 bỏ qua: không có page/khách trong DOM, store lẫn URL.');
-                return;
+                // 2.0.34: không đọc được page/khách vẫn gắn thẻ bằng bấm nút trên thanh thẻ.
+                manualTarget={phoneTarget:true,key:getIdentityRowKey(getOpenedConversationItem())||'',name:'',
+                    customer:bookkeepingCustomer(getOpenedConversationItem(),null),isComment:false,hadPhone:false,identityFrom:'none'};
+                notice(null,'F3 · Chưa đọc được page/khách — vẫn gắn thẻ bằng cách bấm nút.',6000);
+                console.warn('[Pancake Auto] Flow',flowId,'F3 · chưa đọc được page/khách → bấm nút (không gọi API).');
             }
             if(manualTarget.fromStore||manualTarget.fromUrl)
                 console.info('[Pancake Auto] F3 · gắn thẻ bằng API cho',manualTarget.customer.page+'_'+manualTarget.customer.customer,'(không cần chat hiển thị)');
@@ -5637,7 +5696,7 @@
             assertNotAborted(generation);
             if (f3SendDotPending) {
                 // Ô nhập chỉ có khi chat đang mở; nếu lấy mục tiêu từ store/URL thì bỏ qua bước gửi '/.'.
-                if(manualTarget.fromStore||manualTarget.fromUrl){
+                if(manualTarget.fromStore||manualTarget.fromUrl||manualTarget.identityFrom==='none'){
                     console.warn('[Pancake Auto] F3 · chat không hiển thị nên bỏ qua gửi "/." (thẻ đã gắn xong).');
                 }else{
                     await sendComposerCommand('/.', false, flowId, generation, manualTarget);

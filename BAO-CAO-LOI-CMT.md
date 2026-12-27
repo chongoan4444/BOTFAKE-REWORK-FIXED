@@ -268,3 +268,33 @@ PREVIEW-STOP NAME_UNVERIFIED · page=- customer=- nameOk=false
 | `ident.js` (danh tính dòng chat) | **7/7 PASS** — dòng không avatar + id `page_psid` → lấy từ khoá dòng; không id + có store → lấy từ store; store COMMENT → `isComment=true`; không store → lấy từ URL; không nguồn nào → `null` (bỏ, không gửi sai) |
 | `store.js` (bỏ xác minh DOM F1/F2) | **13/13 PASS** |
 | `api.js` (gắn thẻ bằng API) | **8/8 PASS** |
+
+---
+
+# Vòng 7 — 2.0.34: không đọc được page/khách **vẫn chạy đủ quy trình**, không để trôi cmt/mess
+
+## Nguyên tắc mới
+> Không đọc được danh tính = **không xác minh**, nhưng **không bỏ lượt**. Chỉ dừng khi *đọc được* và biết chắc hội thoại đang mở là **khách khác** (`CUSTOMER_CONFLICT`) hoặc bạn tự bấm sang chat khác giữa lượt (`NAV_CONFLICT`).
+
+## Đã sửa
+| Chỗ | 2.0.33 | 2.0.34 |
+|---|---|---|
+| `customerStatus` | thiếu danh tính → `NO_TARGET` (chặn) | thiếu/`anon` → **`OK`**, chỉ ghi log 1 lần |
+| `processComment` | `!phoneTarget.customer` → bỏ comment (`NAME_UNVERIFIED`) | luôn chạy; chỉ dừng khi `CUSTOMER_CONFLICT` |
+| `processMess` | thiếu khách → bỏ chat | luôn chạy, gắn thẻ bằng bấm nút |
+| `ensureOpenedNameMatches` | không có target → `false` | `true` ngay (không chờ 4s) |
+| `getSelectedPhoneTarget` / `cloneSelectionMatches` / `assertOpenedNameStill` | trả `null`/`false` khi mù | coi như khớp, không chặn |
+| `executeTaggingLenient` | `throw` khi thiếu khách | bỏ API, **bấm nút 24/25/tên**; strict mode cũng tự chuyển lenient |
+| F3 (`runManualTagging`) | bỏ lượt khi store+URL trống | vẫn gắn thẻ bằng bấm nút trên thanh thẻ |
+| `isCloneMess` | phải khớp khách | mù danh tính → nhận dòng MESS **duy nhất** trong clone list |
+
+## Đọc bù danh tính từ chính app (không cần DOM)
+`adoptAttemptIdentity()`: khi đang gửi preview mà chưa biết page/PSID, script đọc **request `private_replies`** do Pancake tự gửi (`/api/v1/pages/<page>/conversations/<page>_<psid>/messages`, field `from_id`) và nhận luôn page + PSID thật. Từ đó mọi bước sau (đối soát preview, tìm dòng trong clone list, gắn thẻ bằng API) đều dùng danh tính thật, khoá đối soát cũng được cập nhật.
+
+## Test (jsdom)
+| Harness | Kết quả |
+|---|---|
+| `noident.js` (dòng mù danh tính) | **17/17 PASS** — dòng không id/avatar/store: vẫn có khoá sổ sách, `customerStatus=OK`, `getSelectedPhoneTarget` + `cloneSelectionMatches` không chặn, gắn thẻ **không gọi API** mà bấm nút, `processComment` **không** dừng vì danh tính, và đọc được `page_psid` từ request preview |
+| `ident.js` | **7/7 PASS** |
+| `store.js` | **13/13 PASS** |
+| `api.js` | **8/8 PASS** |
