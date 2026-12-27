@@ -298,3 +298,34 @@ PREVIEW-STOP NAME_UNVERIFIED · page=- customer=- nameOk=false
 | `ident.js` | **7/7 PASS** |
 | `store.js` | **13/13 PASS** |
 | `api.js` | **8/8 PASS** |
+
+---
+
+# Vòng 8 — 2.0.35: sửa ghim nhầm — con có SĐT không được ghim mà ghim con khác
+
+## Nguyên nhân
+Ghim (bookmark) là **click chuột trên hội thoại đang mở**. Từ 2.0.32–2.0.34 script bỏ hết xác minh DOM nên không còn ai kiểm tra "hội thoại đang mở có đúng con cần ghim không". Ba lỗi cộng lại:
+1. **Ghim vào con đang mở, không phải con mục tiêu** — khi Pancake chưa kịp chuyển chat (hoặc đã chuyển sang chat kế), script vẫn mở drawer Thông tin hội thoại và bấm bookmark → ghim con khác, còn con có SĐT thì trượt.
+2. `bookmarkAfterPhoneSend` **bắt buộc thấy ô nhập trống** sau khi gửi `/.`; không thấy là bỏ luôn bước ghim → con có SĐT mất ghim.
+3. `processCloneMess` ghim khi **bất kỳ dòng đang chọn** trong clone list có icon SĐT (dòng chọn cũ còn sót) → ghim con khác.
+4. Drawer "Thông tin hội thoại" có thể còn **nội dung của hội thoại trước** (React giữ node) → bấm bookmark là ghim con cũ.
+5. Khi phát hiện sai hội thoại, `waitPhoneTarget` ném lỗi → rơi vào catch chung → `rememberSkipKey` **bỏ vĩnh viễn** con có SĐT đó.
+
+## Đã sửa
+- Thêm `targetChatState(expected)` → `'open' | 'other' | 'unknown'`: **store là nguồn chính** (`selectedId` = `<page>_<psid>`, chấp nhận cả hậu tố `__N`), khi store mù thì dùng chính dòng đã bấm (`rowItem`, có trong `snapshotPhoneTarget`) so với dòng đang chọn.
+- `getSelectedPhoneTarget` trả `null` khi `'other'`; `ensurePhoneBookmark.check()` **chặn cứng** trước mỗi lần mở drawer và trước click.
+- `bookmarkAfterPhoneSend`: bỏ điều kiện ô nhập trống (chỉ là dấu hiệu phụ), chỉ cần đúng hội thoại.
+- `processCloneMess`: chỉ ghim khi **chính dòng vừa bấm** có icon SĐT.
+- Drawer: nếu thấy đang mở sẵn (`info.on`) thì **đóng rồi mở lại** để chắc chắn là dữ liệu của hội thoại hiện tại.
+- `waitPhoneTarget` trả `'OTHER'` thay vì ném; `processMess`/`processComment` bỏ **lượt đó** (không ghim, không gửi `.`) nhưng **không** `rememberSkipKey` → lần sau làm lại được.
+- `hasPhoneIcon` nhận rộng hơn: `img[src*="phone-green"]` (không chỉ `.tag-wrap img[src$=...]`).
+- Log có `đích=<page>_<psid> · trạng thái=open|other|unknown` để biết ngay vì sao không ghim.
+
+## Test (jsdom)
+`ghim.js` **13/13 PASS** (drawer mô phỏng đúng cấu trúc, bấm được thật):
+- store đúng khách → `open` → **có** click bookmark, trả `true`.
+- store đang mở con khác → `other` → **0 click**, `tryPhoneBookmark=false`, `bookmarkAfterPhoneSend=false`, `waitPhoneTarget='OTHER'`.
+- store mù + dòng đang chọn đúng → `open` → có ghim; dòng đang chọn là con khác → `other` → 0 click.
+- store mù + không có dòng nào chọn → `unknown` → không chặn (đúng yêu cầu "không đọc được vẫn chạy").
+
+Tổng: `ghim` 13 + `noident` 17 + `ident` 7 + `store` 13 + `api` 8 = **58/58 PASS**.

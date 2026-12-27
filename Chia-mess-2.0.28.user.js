@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pancake - chia mess 2
 // @namespace    https://tampermonkey.net/
-// @version      2.0.34
+// @version      2.0.35
 // @description  Tự bookmark hội thoại có SĐT (phone-green.svg). Bản gọn: lọc câu rác, lọc page, bỏ chờ, chờ, giãn thẻ, xoay thẻ tên. F1/F2 cmt bấm nút comment dưới cùng. Bắt cmt đẩy: F1 bắt inbox theo snippet kể cả đã đọc; CMT khách mới đẩy preview, khách cũ vào clone chỉ gửi /., không gắn thẻ. Không chạy cùng script Pancake khác.
 // @match        https://pancake.vn/*
 // @match        https://*.pancake.vn/*
@@ -2500,7 +2500,9 @@
     const PHONE_SELECTED_SELECTOR = '.selected, .active, .is-selected, [aria-selected="true"]';
     function hasPhoneIcon(item) {
         // 2.0.32: getSelectedPhoneTarget có thể trả về target (không phải element) khi xác minh bằng store.
-        return !!item && typeof item.querySelector === 'function' && !!item.querySelector(PHONE_ICON_SELECTOR);
+        if (!item || typeof item.querySelector !== 'function') return false;
+        // 2.0.35: ảnh SĐT có thể nằm ngoài .tag-wrap -> nhận rộng hơn để không bỏ sót con có SĐT.
+        return !!(item.querySelector(PHONE_ICON_SELECTOR) || item.querySelector('img[src*="phone-green"]'));
     }
     // 2.0.32: dòng chat có thể không lộ danh tính (avatar lạ / không có customer-avatar-<psid>).
     // Không bỏ comment vì chuyện đó: lấy page+khách từ store, rồi URL, rồi khoá dòng.
@@ -2541,6 +2543,7 @@
             customer: ident ? { page: ident.page, customer: ident.customer } : null,
             isComment: rowType === 'COMMENT' || (!rowType && storeType === 'COMMENT'),
             hadPhone: hasPhoneIcon(item),
+            rowItem: item, // 2.0.35: bằng chứng "đang mở đúng dòng" khi không đọc được store
             identityFrom: pair ? 'row' : (ident?.from || 'none')
         };
     }
@@ -2548,6 +2551,7 @@
         // 2.0.32: store trước (không cần dòng chat hiển thị); DOM chỉ dùng khi không có store.
         // 2.0.34: chưa đọc được danh tính -> trả target để luồng đi tiếp (không chặn).
         if(String(customerStatus(expected,!!expected?.isComment)).endsWith('CONFLICT'))return null;
+        if(targetChatState(expected)==='other')return null; // 2.0.35: đang mở con khác -> đừng ghim/gửi
         const customer=expected?.customer;
         if(!customer||customer.anon||!identityId(customer.page)||!identityId(customer.customer))return expected||true;
         const byStore=storeMatchesCustomer(customer);
@@ -2562,6 +2566,25 @@
         if (paths.includes(normalizePath(offPath))) return { button, on: false };
         return null;
     }
+    // 2.0.35: ghim (bookmark) là thao tác trên hội thoại ĐANG MỞ. Phải chắc đúng hội thoại,
+    // nếu không sẽ ghim nhầm con khác. Store là nguồn chính; khi store mù thì dùng chính dòng đã bấm.
+    function targetChatState(expected) {
+        const customer = expected?.customer || null;
+        const st = storeConversation();
+        const known = !!(customer && !customer.anon && identityId(customer.page) && identityId(customer.customer));
+        if (st && known) {
+            const want = customer.page + '_' + customer.customer;
+            const cid = String(st.rawCid || '').replace(/__\d+$/, '');
+            if (cid) return (cid === want || cid.startsWith(want + '_')) ? 'open' : 'other';
+            if (st.psid) return (st.psid === customer.customer && (!st.page || st.page === customer.page)) ? 'open' : 'other';
+        }
+        const row = expected?.rowItem;
+        if (row && row.isConnected) {
+            const selected = [...getConversationItems(), ...getCloneItems()].filter(r => r.matches(PHONE_SELECTED_SELECTOR));
+            if (selected.length) return selected.includes(row) ? 'open' : 'other';
+        }
+        return 'unknown';
+    }
     function getPhoneInfoState() {
         return phoneButtonState(document.querySelector(PHONE_INFO_SELECTOR), PHONE_INFO_OFF, PHONE_INFO_ON);
     }
@@ -2574,7 +2597,12 @@
         const selectionMatches = () => expected?.cloneKey ? cloneSelectionMatches(expected) : !!getSelectedPhoneTarget(expected);
         const check = () => {
             if (gen !== null) assertNotAborted(gen);
-            if (destroyed || !selectionMatches()) throw new Error('PHONE: hội thoại đã đổi, không click bookmark.');
+            if (destroyed) throw new Error('PHONE: script đã dừng.');
+            if (targetChatState(expected) === 'other')
+                throw new Error('PHONE: hội thoại đang mở không phải khách cần ghim ('
+                    + (expected?.customer ? expected.customer.page + '_' + expected.customer.customer : '?')
+                    + ') -> không click bookmark.');
+            if (!selectionMatches()) throw new Error('PHONE: hội thoại đã đổi, không click bookmark.');
         };
         const waitState = async finder => {
             const value = await waitFor(() => selectionMatches() ? finder() : null, CONFIG.ELEMENT_TIMEOUT_MS, gen);
@@ -2584,6 +2612,14 @@
         check();
         let info = await waitState(getPhoneInfoState);
         if (!info) throw new Error('PHONE: không thấy nút Thông tin hội thoại có SVG hợp lệ.');
+        if (info.on) {
+            // 2.0.35: drawer có thể còn là nội dung của hội thoại TRƯỚC -> đóng rồi mở lại
+            // để chắc chắn đang thao tác trên đúng hội thoại (tránh ghim nhầm con khác).
+            check();
+            if (!nativeTagClick(info.button)) throw new Error('PHONE: không đóng được thông tin hội thoại cũ.');
+            info = await waitState(() => { const st = getPhoneInfoState(); return st && !st.on ? st : null; });
+            if (!info) throw new Error('PHONE: nút thông tin chưa tắt để mở lại cho đúng hội thoại.');
+        }
         if (!info.on) {
             check();
             info = getPhoneInfoState();
@@ -2612,24 +2648,43 @@
         try { return await ensurePhoneBookmark(expected, flowId, gen); }
         catch (e) {
             if (isAbortError(e)) throw e;
-            console.warn(`[Pancake Auto] Flow ${flowId}: PHONE bookmark chưa hoàn tất: ${e.message}`);
+            console.warn(`[Pancake Auto] Flow ${flowId}: PHONE bookmark chưa hoàn tất: ${e.message}`,
+                '· đích=', expected?.customer ? (expected.customer.page + '_' + expected.customer.customer) : '?',
+                '· trạng thái=', targetChatState(expected));
             return false;
         }
     }
     async function bookmarkAfterPhoneSend(expected, flowId, gen) {
-        const matches = () => expected?.cloneKey ? cloneSelectionMatches(expected) : !!getSelectedPhoneTarget(expected);
-        const cleared = await waitFor(() => matches() && getComposer() && !String(getEditorText(getComposer()) || '').trim(), 5000, gen);
+        const state = () => targetChatState(expected);
+        const matches = () => state() !== 'other' &&
+            (expected?.cloneKey ? cloneSelectionMatches(expected) : !!getSelectedPhoneTarget(expected));
+        // 2.0.35: trước đây bắt buộc thấy ô nhập trống mới ghim -> con có SĐT hay bị bỏ qua.
+        // Ô nhập trống chỉ là dấu hiệu phụ; đang đúng hội thoại thì vẫn ghim.
+        const ready = await waitFor(() => matches() &&
+            (!getComposer() || !String(getEditorText(getComposer()) || '').trim()), 4000, gen);
         if (gen !== null) assertNotAborted(gen);
-        if (!cleared) {
-            console.warn(`[Pancake Auto] Flow ${flowId}: PHONE chưa xác nhận ô nhập trống sau /. -> không bookmark, không gửi lại.`);
+        if (!ready) {
+            if (state() === 'other')
+                console.warn(`[Pancake Auto] Flow ${flowId}: đã chuyển sang hội thoại khác -> KHÔNG ghim (tránh ghim nhầm con khác).`);
+            else
+                console.warn(`[Pancake Auto] Flow ${flowId}: chưa xác nhận được hội thoại để ghim -> bỏ bước ghim lượt này.`);
             return false;
         }
         return tryPhoneBookmark(expected, flowId, gen);
     }
     async function waitPhoneTarget(expected, flowId, gen) {
         if (!expected) return false;
-        const selected = await waitFor(() => getSelectedPhoneTarget(expected), CONFIG.WAIT_NAME_MATCH_MS, gen);
+        const selected = await waitFor(() => {
+            if (targetChatState(expected) === 'other') return 'OTHER';
+            return getSelectedPhoneTarget(expected);
+        }, CONFIG.WAIT_NAME_MATCH_MS, gen);
         if (gen !== null) assertNotAborted(gen);
+        if (selected === 'OTHER') {
+            // 2.0.35: KHÔNG ném lỗi (né tránh việc bỏ vĩnh viễn con có SĐT); báo để nơi gọi tự quyết.
+            console.warn('[Pancake Auto] PHONE · hội thoại đang mở không phải dòng có SĐT -> lượt này không ghim, không gửi.',
+                '· đích=', expected?.customer ? (expected.customer.page + '_' + expected.customer.customer) : '?');
+            return 'OTHER';
+        }
         if (!selected) {
             if (expected.hadPhone) throw new Error('PHONE: chưa xác nhận được page và khách đang mở.');
             return false;
@@ -4090,7 +4145,7 @@
     }
     // Only fixed codes are transmitted. Never transmit the conversation, URL or customer.
     function previewReady(){
-        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.34'}))}catch{}
+        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.35'}))}catch{}
     }
     addManagedEventListener(window,'pkd-chia-ping',previewReady,false);
     previewReady();
@@ -4530,7 +4585,14 @@
         assertOpenedNameStill(expectedName, flowId, gen);
         const occupiedSkip = await waitOccupiedAtOpen(flowId, gen);
         if (occupiedSkip) return occupiedSkip;
-        const phoneMess = !!(phoneTarget && (phoneTarget.hadPhone || hasPhoneIcon(claimedConversation)) && await waitPhoneTarget(phoneTarget, flowId, gen));
+        const phoneWatch = (phoneTarget && (phoneTarget.hadPhone || hasPhoneIcon(claimedConversation)))
+            ? await waitPhoneTarget(phoneTarget, flowId, gen) : false;
+        if (phoneWatch === 'OTHER') {
+            // Hội thoại trên màn hình chưa phải con có SĐT: bỏ lượt này, KHÔNG đánh dấu bỏ vĩnh viễn.
+            notice(null, 'Chưa mở đúng hội thoại có SĐT — bỏ lượt này, lần sau làm lại.', 6000);
+            return 'skipped';
+        }
+        const phoneMess = phoneWatch === true;
         taggingCommitted = true;
         if (destroyed) return 'done';
         try {
@@ -4647,7 +4709,13 @@
             }
             const pin=captureCommentPanel();
             phoneTarget.commentProof={panel:pin,customer:previewCustomer,name:phoneTarget.name};
-            const phoneComment = !!(phoneTarget && (phoneTarget.hadPhone || hasPhoneIcon(claimedConversation)) && await waitPhoneTarget(phoneTarget, flowId, gen));
+            const phoneWatch = (phoneTarget && (phoneTarget.hadPhone || hasPhoneIcon(claimedConversation)))
+                ? await waitPhoneTarget(phoneTarget, flowId, gen) : false;
+            if (phoneWatch === 'OTHER') {
+                notice(null, 'Chưa mở đúng hội thoại của comment — bỏ lượt này, F1 chạy tiếp.', 6000);
+                return 'skipped';
+            }
+            const phoneComment = phoneWatch === true;
             if (phoneComment) {
                 await tryPhoneBookmark(phoneTarget, flowId, gen);
                 await guardComment(phoneTarget,flowId,gen,'composer-bookmark');
@@ -5038,7 +5106,8 @@
         const cleared = await waitFor(() => cloneSelectionMatches(expected) && getComposer() && !String(getEditorText(getComposer()) || '').trim(), 5000, generation);
         assertNotAborted(generation);
         if (!cleared) throw new Error('CLONE: đã click gửi /. nhưng chưa xác nhận ô nhập trống; không tự gửi lại.');
-        if (phoneClone || getCloneItems().some(i => sameCustomer(rowCustomer(i),expected.customer) && i.matches(PHONE_SELECTED_SELECTOR) && hasPhoneIcon(i))) {
+        // 2.0.35: bỏ phép soát "mọi dòng đang chọn có SĐT" (dòng chọn cũ còn sót -> ghim nhầm con khác).
+        if (phoneClone || hasPhoneIcon(claimedConversation)) {
             await tryPhoneBookmark(expected, flowId, generation);
             assertOpenedNameStill(expected, flowId, generation);
         }
