@@ -329,3 +329,36 @@ Ghim (bookmark) là **click chuột trên hội thoại đang mở**. Từ 2.0.3
 - store mù + không có dòng nào chọn → `unknown` → không chặn (đúng yêu cầu "không đọc được vẫn chạy").
 
 Tổng: `ghim` 13 + `noident` 17 + `ident` 7 + `store` 13 + `api` 8 = **58/58 PASS**.
+
+---
+
+# Vòng 9 — 2.0.36: hai **thang id** khác nhau — hết "hội thoại đang mở không phải dòng có SĐT"
+
+## Bằng chứng từ DOM thật
+```
+<div id="122198371154857440_1172676371812950" class="conversation-list-item selected">
+  <img src="/api/v1/pages/675541385634278/avatar/41111564658487920" class="customer-avatar-41111564658487920">
+```
+- **id dòng / cid hội thoại**: `122198371154857440_1172676371812950`
+- **cặp avatar**: `675541385634278 / 41111564658487920`
+
+→ Hai bộ số **không cùng thang id** (khách nhắn nhiều page: avatar lấy từ một page khác). Từ 2.0.35 script so `cid` với cặp avatar nên luôn ra `other` → luôn báo "hội thoại đang mở không phải dòng có SĐT" và **bỏ ghim** con có SĐT. Lỗi do mình so sai, không phải do Pancake.
+
+## Đã sửa
+- `customer` có thêm `space` (`'cid'` = khoá dòng/store/URL, `'psid'` = cặp avatar/`selectedFrom.id`).
+- `storeMatchesCustomer()` chỉ so **trong cùng thang id**: `cid ↔ cid`, `psid ↔ psid`; khác thang thì trả `null` (không kết luận) thay vì `false` → không báo "khác khách" oan.
+- `targetChatState()` gộp nhiều tín hiệu: `selectedId ↔ id dòng`, `selectedFrom.id ↔ psid khách`, rồi mới tới dòng đang chọn; **một tín hiệu "đúng" là đủ** để coi là `open`.
+- `waitPhoneTarget()` khi ra `other` thì **chờ hết thời gian** (store có thể cập nhật chậm) rồi mới kết luận.
+- `tagViaApi()`: nếu hội thoại đang mở chính là mục tiêu thì gọi API bằng **đúng cid của app** (`selectedId`), không dùng cặp avatar → không 404, không gắn nhầm page.
+
+## Test (jsdom, dựng đúng DOM thật ở trên)
+`haispace.js` **16/16 PASS**:
+| Kiểm tra | Kết quả |
+|---|---|
+| khách lấy từ avatar → `space='psid'`, khoá dòng là cid | PASS |
+| store `selectedId=cid dòng`, `selectedFrom.id=psid avatar` → `storeMatchesCustomer=true`, `customerStatus=OK`, `targetChatState=open` | PASS |
+| ca này **có ghim** (trước đây bị chặn) | PASS |
+| gắn thẻ API gọi `/pages/122198371154857440/conversations/122198371154857440_1172676371812950/toggle_tag`, `psid=1172676371812950` | PASS |
+| mở **con khác** → `storeMatchesCustomer=false`, `other`, `waitPhoneTarget='OTHER'`, **0 click ghim** | PASS |
+
+`all.js` **26/26 PASS** (hồi quy: store cùng thang id, mù danh tính, gắn thẻ API 3 lần, twoTagsOnly, API lỗi → bấm nút, ghim đúng/khác khách, đọc bù danh tính từ preview, `processComment` không dừng vì danh tính).

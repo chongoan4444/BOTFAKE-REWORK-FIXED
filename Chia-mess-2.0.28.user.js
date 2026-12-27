@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pancake - chia mess 2
 // @namespace    https://tampermonkey.net/
-// @version      2.0.35
+// @version      2.0.36
 // @description  Tự bookmark hội thoại có SĐT (phone-green.svg). Bản gọn: lọc câu rác, lọc page, bỏ chờ, chờ, giãn thẻ, xoay thẻ tên. F1/F2 cmt bấm nút comment dưới cùng. Bắt cmt đẩy: F1 bắt inbox theo snippet kể cả đã đọc; CMT khách mới đẩy preview, khách cũ vào clone chỉ gửi /., không gắn thẻ. Không chạy cùng script Pancake khác.
 // @match        https://pancake.vn/*
 // @match        https://*.pancake.vn/*
@@ -2508,15 +2508,15 @@
     // Không bỏ comment vì chuyện đó: lấy page+khách từ store, rồi URL, rồi khoá dòng.
     function identityFallback(item) {
         const st = storeConversation();
-        if (st && st.page && st.psid) return { page: st.page, customer: st.psid, type: st.type || '', from: 'store' };
+        if (st && st.page && st.psid) return { page: st.page, customer: st.psid, type: st.type || '', from: 'store', space: 'psid' };
         try {
             const m = String(location.href).match(/(?:^|[^0-9])(\d{5,30})_(\d{5,30})(?:[^0-9]|$)/);
-            if (m) return { page: m[1], customer: m[2], type: '', from: 'url' };
+            if (m) return { page: m[1], customer: m[2], type: '', from: 'url', space: 'cid' };
         } catch {}
         const key = getIdentityRowKey(item);
         if (key && /^\d{5,30}_\d{5,30}$/.test(key)) {
             const [a, b] = key.split('_');
-            return { page: a, customer: b, type: '', from: 'rowKey' };
+            return { page: a, customer: b, type: '', from: 'rowKey', space: 'cid' };
         }
         return null;
     }
@@ -2540,7 +2540,7 @@
             phoneTarget: true,
             key: getIdentityRowKey(item),
             name: getListConversationName(item),
-            customer: ident ? { page: ident.page, customer: ident.customer } : null,
+            customer: ident ? { page: ident.page, customer: ident.customer, space: pair ? 'psid' : (ident.space || 'psid') } : null,
             isComment: rowType === 'COMMENT' || (!rowType && storeType === 'COMMENT'),
             hadPhone: hasPhoneIcon(item),
             rowItem: item, // 2.0.35: bằng chứng "đang mở đúng dòng" khi không đọc được store
@@ -2571,18 +2571,21 @@
     function targetChatState(expected) {
         const customer = expected?.customer || null;
         const st = storeConversation();
-        const known = !!(customer && !customer.anon && identityId(customer.page) && identityId(customer.customer));
-        if (st && known) {
-            const want = customer.page + '_' + customer.customer;
-            const cid = String(st.rawCid || '').replace(/__\d+$/, '');
-            if (cid) return (cid === want || cid.startsWith(want + '_')) ? 'open' : 'other';
-            if (st.psid) return (st.psid === customer.customer && (!st.page || st.page === customer.page)) ? 'open' : 'other';
-        }
+        const cid = String(st?.rawCid || '').replace(/__\d+$/, '');
+        const key = String(expected?.key || '').replace(/__\d+$/, '');
+        // (1) cùng thang cid: khoá dòng (id hội thoại) vs selectedId
+        const keyMatch = (cid && key) ? (cid === key || cid.startsWith(key + '_') || key.startsWith(cid + '_')) : null;
+        // (2) theo khách: chỉ so trong cùng thang id (xem storeMatchesCustomer)
+        const byCustomer = storeMatchesCustomer(customer);
+        if (byCustomer === true || keyMatch === true) return 'open';
+        if (byCustomer === false) return 'other';
+        // (3) dòng đang chọn trong danh sách là bằng chứng cuối
         const row = expected?.rowItem;
         if (row && row.isConnected) {
             const selected = [...getConversationItems(), ...getCloneItems()].filter(r => r.matches(PHONE_SELECTED_SELECTOR));
             if (selected.length) return selected.includes(row) ? 'open' : 'other';
         }
+        if (customer && !customer.anon && keyMatch === false) return 'other';
         return 'unknown';
     }
     function getPhoneInfoState() {
@@ -2674,11 +2677,22 @@
     }
     async function waitPhoneTarget(expected, flowId, gen) {
         if (!expected) return false;
-        const selected = await waitFor(() => {
-            if (targetChatState(expected) === 'other') return 'OTHER';
-            return getSelectedPhoneTarget(expected);
-        }, CONFIG.WAIT_NAME_MATCH_MS, gen);
+        // 2.0.36: "other" có thể chỉ do store chưa cập nhật -> chờ hết thời gian rồi mới kết luận.
+        const deadline = Date.now() + CONFIG.WAIT_NAME_MATCH_MS;
+        let selected = null, state = 'unknown';
+        for (;;) {
+            if (destroyed) break;
+            if (gen !== null) assertNotAborted(gen);
+            state = targetChatState(expected);
+            if (state === 'open') { selected = getSelectedPhoneTarget(expected); if (selected) break; }
+            if (Date.now() >= deadline) break;
+            if (gen !== null) await abortableSleep(80, gen); else await sleep(80);
+        }
         if (gen !== null) assertNotAborted(gen);
+        if (!selected && state !== 'other') selected = getSelectedPhoneTarget(expected);
+        if (!selected && state === 'other') {
+            selected = 'OTHER';
+        }
         if (selected === 'OTHER') {
             // 2.0.35: KHÔNG ném lỗi (né tránh việc bỏ vĩnh viễn con có SĐT); báo để nơi gọi tự quyết.
             console.warn('[Pancake Auto] PHONE · hội thoại đang mở không phải dòng có SĐT -> lượt này không ghim, không gửi.',
@@ -3247,11 +3261,17 @@
         if(customer.anon)return null; // 2.0.34: danh tính tạm -> coi như chưa đọc được
         const st=storeConversation();
         if(!st)return null;
-        const want=`${customer.page}_${customer.customer}`;
-        if(st.rawCid&&st.rawCid===want)return true;
-        if(st.psid&&st.psid===String(customer.customer)&&(!st.page||!customer.page||st.page===String(customer.page)))return true;
-        if(!st.rawCid&&!st.psid)return null;
-        return false;
+        // 2.0.36: page/psid của avatar và cid của hội thoại có thể KHÁC THANG id
+        // (khách nhắn nhiều page). Chỉ so khi cùng thang để khỏi báo "khác khách" oan.
+        const cid=String(st.rawCid||'').replace(/__\d+$/,'');
+        const cidWant=(identityId(customer.page)&&identityId(customer.customer))?`${customer.page}_${customer.customer}`:'';
+        const psidWant=identityId(customer.customer)?String(customer.customer):'';
+        if(cid&&cidWant&&(cid===cidWant||cid.startsWith(cidWant+'_')))return true;
+        if(psidWant&&st.psid&&String(st.psid)===psidWant)return true;
+        if(customer.space==='cid'&&cid&&cidWant)return false;
+        if(customer.space==='psid'&&st.psid&&psidWant)return false;
+        if(cid&&cidWant&&!st.psid)return false;
+        return null;
     }
     // ===== 2.0.31: đọc thẻ từ store (không cần DOM) =====
     function tagStoreSnapshot(){
@@ -3262,11 +3282,11 @@
     // F3 không cần chat hiển thị: lấy page/khách từ store, không có store thì lấy từ URL.
     function tagTargetFromStore(){
         const st=tagStoreSnapshot();
-        if(st)return {phoneTarget:true,key:st.cid,name:'',customer:{page:st.page,customer:st.psid},
+        if(st)return {phoneTarget:true,key:st.cid,name:'',customer:{page:st.page,customer:st.psid,space:'psid'},
             isComment:st.type==='COMMENT',hadPhone:false,fromStore:true};
         try{
             const m=String(location.href).match(/(?:^|[^0-9])(\d{5,30})_(\d{5,30})(?:[^0-9]|$)/);
-            if(m)return {phoneTarget:true,key:`${m[1]}_${m[2]}`,name:'',customer:{page:m[1],customer:m[2]},
+            if(m)return {phoneTarget:true,key:`${m[1]}_${m[2]}`,name:'',customer:{page:m[1],customer:m[2],space:'cid'},
                 isComment:false,hadPhone:false,fromUrl:true};
         }catch{}
         return null;
@@ -3294,13 +3314,25 @@
     }
     // Trả true nếu đã xử lý xong bằng API (khỏi bấm DOM). False -> dùng cách bấm nút.
     async function tagViaApi(target,gen=null,opts={}){
-        const page=identityId(target?.customer?.page), psid=identityId(target?.customer?.customer);
+        let page=identityId(target?.customer?.page), psid=identityId(target?.customer?.customer);
         if(!page||!psid)return false;
         const store=tagStoreSnapshot();
+        // 2.0.36: id của avatar có thể KHÁC THANG id của hội thoại. Nếu hội thoại đang mở chính là
+        // mục tiêu thì dùng đúng cid app đang dùng (selectedId) để gọi API, khỏi 404/gắn nhầm.
+        let apiPage=page, apiPsid=psid;
+        if(store?.cid){
+            const stCid=String(store.cid).replace(/__\d+$/,'');
+            const keyCid=String(target?.key||'').replace(/__\d+$/,'');
+            const pairCid=`${page}_${psid}`;
+            if((keyCid&&stCid===keyCid)||stCid===pairCid||stCid.startsWith(pairCid+'_')){
+                const [p1,p2]=stCid.split('_');
+                if(identityId(p1)&&identityId(p2)){apiPage=identityId(p1);apiPsid=identityId(p2);}
+            }
+        }
         const tags=store?.tags||[];
         if(!tags.length)return false; // chưa đọc được danh sách thẻ -> bấm nút như cũ
-        const cid=`${page}_${psid}`;
-        const sameChat=!!store&&String(store.cid)===cid;
+        const cid=`${apiPage}_${apiPsid}`;
+        const sameChat=!!store&&String(store.cid).replace(/__\d+$/,'')===cid;
         const attached=sameChat?store.ids:new Set();
         const bar=getShowTagButtons();
         const dayNames=dateTagNames();
@@ -3333,7 +3365,7 @@
             if(gen!==null)assertNotAborted(gen);
             const gap=Math.max(120,getTagBetweenMs())-(Date.now()-last);
             if(gap>0){ if(gen!==null)await abortableSleep(gap,gen); else await sleep(gap); }
-            try{ await apiToggleTag({page,customer:psid},tag,true); applied++; last=Date.now();
+            try{ await apiToggleTag({page:apiPage,customer:apiPsid},tag,true); applied++; last=Date.now();
                 if(sale&&foldViKey(tag.text)===foldViKey(sale))saleApplied=true;
             }catch(e){ failed++; last=Date.now(); console.warn('[Pancake Auto] TAG-API · lỗi gắn thẻ "'+tag.text+'":',e.message||e); }
         }
@@ -4145,7 +4177,7 @@
     }
     // Only fixed codes are transmitted. Never transmit the conversation, URL or customer.
     function previewReady(){
-        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.35'}))}catch{}
+        try{window.dispatchEvent(new CustomEvent('pkd-chia-ready',{detail:'2.0.36'}))}catch{}
     }
     addManagedEventListener(window,'pkd-chia-ping',previewReady,false);
     previewReady();
