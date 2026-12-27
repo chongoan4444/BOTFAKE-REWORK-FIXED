@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.28-w200.127-nolock-quota
+// @version      1.93.12.29-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.28-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.29-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7336,12 +7336,17 @@
      * phần lớn ca no-ACK không phải mất tin — ACK vẫn về sau đó vài giây (lô 13:50:
      * 7.676 ACK muộn được phân xử so với 8.586 ca no-ACK). Hạn chờ bị ghim ở trần 6s (bản
      * trước .28) hoặc bị rút còn 3s khi p90>8s (bản .25) đều đẩy các ca ACK-muộn này vào
-     * kiểm chứng. Nay: hạn chờ = clamp(p90 x 1,2, 3000, 10000) — ACK về đúng nhịp quen
+     * kiểm chứng. Nay: hạn chờ = clamp(p90 x 1,2, 3000, 12000) — ACK về đúng nhịp quen
      * thuộc thì tính timely và không vào kiểm chứng; chỉ ca thật sự im lặng mới rơi vào
      * đó. Đường bắn-nhả nhả lane ngay lúc publish nên hạn dài không chặn tốc độ phát;
      * đường chờ-ACK giữ slot lâu hơn chính là backpressure đúng lúc kênh nghẽn. Cửa sổ
-     * nghe vẫn phủ tới 12s nên ACK về 10-12s vẫn được phân xử mà không tốn lượt đọc. */
-    return Math.max(3000, Math.min(10000, Math.round(v * 1.2)));
+     * nghe = hạn chờ + 6s (tối đa 18s, vẫn dưới trần tự xoá 30s của app = ACK_LISTEN_MAX_MS)
+     * nên ACK về trong 12-18s vẫn được phân xử mà không tốn lượt đọc.
+     * [v1.93.12.29] Trần 10.000 -> 12.000: lô 19:43 ACK p90 thật 13,5s nên trần 10s vẫn đẩy
+     * 2.160 ca vào kiểm chứng. Trần mới chỉ là ghế an toàn khi ACK sập thật — thuốc chính
+     * là trần lane + reset lane đầu lượt (sockLaneCapNow / LANE_CARRY_CLAMP), không phải
+     * chờ lâu hơn. */
+    return Math.max(3000, Math.min(12000, Math.round(v * 1.2)));
   }
   function sockAckP90() {
     if (ackLatRing.length < 20) return 3000; // chưa đủ mẫu ⇒ 3s (≈2× ACK TB đã đo)
@@ -7401,11 +7406,15 @@
   }
   /* [v1.93.12.26] Trần nới lane theo quy mô lô: lô >5000 chat trần 128 thay vì 256.
    * Log 13:50 (15.685 chat): lane leo 64->256 ngay wave 1 rồi sập ACK/reject hàng loạt,
-   * hồi về 64 chạy ổn định thì lại leo 248 giữa lô và sập lần hai. Lô nhỏ giữ nguyên 256. */
+   * hồi về 64 chạy ổn định thì lại leo 248 giữa lô và sập lần hai. Lô nhỏ giữ nguyên 256.
+   * [v1.93.12.29] Ngưỡng trần 128 hạ từ >5000 xuống >500: lô 19:43 chỉ 2.809 chat nên lọt
+   * ngoài trần cũ, page lane mang từ lô trước ở 256 ngay wave 1 (23ms) ⇒ ACK p90 13,5s,
+   * 2.160 ca hết hạn chờ rơi vào kiểm chứng. Cùng một cơ chế sập ở 256 như lô 13:50 —
+   * quy mô lô không cứu được, chỉ trần lane mới cứu. Lô ≤500 giữ 256 như cũ. */
   function sockLaneCapNow() {
     try {
       const t = (batchStats && batchStats.total) || 0;
-      return t > 5000 ? 128 : SOCKET_LANE_MAX;
+      return t > 500 ? 128 : SOCKET_LANE_MAX;
     } catch (e) { return SOCKET_LANE_MAX; }
   }
   function rampAllowed() {
@@ -13244,13 +13253,21 @@
     // Nay mỗi lô tự đánh giá lại: p50 lô trước (ackLatRing giữ qua các lô) chưa đủ mẫu hoặc
     // > 1 800 ms ⇒ hạ mọi làn page về BUS_PARALLEL_SOCKET (256) — đúng mức thiết kế; ACK nhanh
     // thì trong lô làn tự leo lại 384. Muốn tắt: đặt LANE_CARRY_CLAMP = false.
+    // [v1.93.12.29] Mục tiêu hạ nay là SOCKET_LANE_MIN (64) cho MỌI lane mang sang — xem chú
+    // thích tại capStart ở dưới (lô 19:43 mang nguyên 256 vào wave 1 vì clamp cũ chỉ hạ khi >256).
     try {
       const LANE_CARRY_CLAMP = true;
       if (LANE_CARRY_CLAMP) {
         /* [v1.92.48] CANH ĐUÔI p95, KHÔNG CANH p50 — cùng lý do như rampAllowed().
          * Lô 10:01 mở màn ở 256 (đúng) nhưng lại leo lên 384 vì p50 1 739 ms lọt cổng 1 800. */
         const p95Prev = sockAckP95();
-        const capStart = (!p95Prev || p95Prev > SOCK_RAMP_P95_MAX_MS) ? BUS_PARALLEL_SOCKET : SOCKET_LANE_MAX;
+        /* [v1.93.12.29] RESET hẳn về 64 đầu mỗi lượt, không còn giữ mức lô trước. Clamp cũ
+         * chỉ hạ lane khi vượt 256 ⇒ lane 256 của lô trước đi thẳng vào wave 1 của lô sau
+         * (lô 19:43: lane 256×1 ở 23ms ⇒ ACK p90 13,5s, 2.160 ca hết hạn chờ vào kiểm chứng).
+         * Feedback ACK về quá trễ để cứu một lô phát trong ~12s — phòng ngừa phải là
+         * feedforward: khởi đầu 64/page rồi leo theo ACK thật trong lô, tới trần
+         * sockLaneCapNow(). p95Prev chỉ còn để in chẩn đoán. */
+        const capStart = SOCKET_LANE_MIN;
         const clamped = [];
         Object.keys(pageSocketLanes).forEach((pid) => {
           const lane = pageSocketLanes[pid];
@@ -13259,10 +13276,10 @@
           if (before > capStart) { lane.setLimit(capStart); clamped.push(pid + ' ' + before + '→' + capStart); }
         });
         if (clamped.length) {
-          logLine('🐢 Làn Socket mang từ lô trước bị hạ về ' + capStart + ': ' + clamped.join(' · ')
-            + ' — ' + (p95Prev ? ('ACK p95 lô trước ' + p95Prev + 'ms > ' + SOCK_RAMP_P95_MAX_MS + 'ms')
+          logLine('🐢 Làn Socket mang từ lô trước bị hạ về ' + capStart + ' để lượt mới tự đánh giá lại từ đầu: ' + clamped.join(' · ')
+            + ' — ' + (p95Prev ? ('ACK p95 lô trước ' + p95Prev + 'ms')
               : 'chưa đủ mẫu ACK')
-            + ' ⇒ lô mới khởi động ở mức an toàn, ACK nhanh thì lane tự leo lại.');
+            + ' ⇒ khởi đầu 64/page, ACK ổn định thì lane tự leo trong lô tới trần quy mô lô.');
         }
       }
     } catch (eLane) { /* ignore */ }
