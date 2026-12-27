@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Pancake Notification Cleaner
 // @namespace    salescript.notification-cleaner
-// @version      1.0.0
-// @description  Tự động xóa các thông báo Pancake đánh dấu hội thoại chưa đọc bị lặp và che màn hình.
+// @version      1.1.0
+// @description  Giới hạn thông báo Pancake đánh dấu hội thoại chưa đọc còn tối đa một thông báo.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
 // @match        https://pages.fm/*
@@ -20,12 +20,14 @@
 (function () {
   'use strict';
 
+  const NOTIFICATION_SELECTOR = '.ant-notification';
   const NOTICE_SELECTOR = '.ant-notification-notice';
   const WRAPPER_SELECTOR = '.ant-notification-notice-wrapper';
   const CLEANER_FLAG = '__PANCAKE_NOTIFICATION_CLEANER__';
+  const MAX_MATCHING_NOTICES = 1;
 
-  // Chỉ xóa đúng loại thông báo trong ảnh: thông báo thành công đánh dấu chưa đọc.
-  // Các thông báo lỗi/cảnh báo khác của Pancake vẫn được giữ lại.
+  // Chỉ giới hạn đúng nhóm thông báo trong ảnh. Các thông báo lỗi/cảnh báo khác của Pancake
+  // không bị can thiệp.
   const UNREAD_SUCCESS_TEXT = /(?:đánh dấu\s+chưa đọc|marked\s+(?:as\s+)?unread|unread\s+success)/i;
 
   if (window[CLEANER_FLAG]) return;
@@ -37,7 +39,7 @@
       .trim();
   }
 
-  function isUnreadSuccessNotice(notice) {
+  function isMatchingNotice(notice) {
     return !!(
       notice &&
       notice.classList &&
@@ -46,13 +48,8 @@
     );
   }
 
-  function removeNotice(notice) {
-    if (!isUnreadSuccessNotice(notice)) return false;
-
-    const wrapper = (notice.closest && notice.closest(WRAPPER_SELECTOR)) || notice;
+  function removeWrapper(wrapper) {
     if (!wrapper || wrapper.getAttribute('data-pancake-cleaner-removed') === '1') return false;
-
-    // Đánh dấu trước khi xóa để tránh xử lý trùng trong cùng một MutationObserver callback.
     wrapper.setAttribute('data-pancake-cleaner-removed', '1');
     try {
       wrapper.remove();
@@ -60,84 +57,116 @@
       try {
         if (wrapper.parentNode) wrapper.parentNode.removeChild(wrapper);
       } catch (ignored) {
-        // Không làm ảnh hưởng đến Pancake nếu DOM đã bị React thay thế.
+        // React có thể đã tháo node trong lúc notification tự đóng.
       }
     }
     return true;
   }
 
-  function clearUnreadSuccessNotices(root) {
-    if (!root || !root.querySelectorAll) return 0;
+  function limitContainer(container) {
+    if (!container || !container.querySelectorAll) return 0;
+
+    // Ant Design xếp notice mới ở cuối container. Giữ lại notice mới nhất, xóa phần dư.
+    const matching = [];
+    container.querySelectorAll(NOTICE_SELECTOR).forEach((notice) => {
+      if (isMatchingNotice(notice)) matching.push(notice);
+    });
+
+    const extraCount = Math.max(0, matching.length - MAX_MATCHING_NOTICES);
     let removed = 0;
-    root.querySelectorAll(NOTICE_SELECTOR).forEach((notice) => {
-      if (removeNotice(notice)) removed += 1;
+    for (let i = 0; i < extraCount; i += 1) {
+      const notice = matching[i];
+      const wrapper = (notice.closest && notice.closest(WRAPPER_SELECTOR)) || notice;
+      if (removeWrapper(wrapper)) removed += 1;
+    }
+    return removed;
+  }
+
+  function limitAllKnownContainers() {
+    let removed = 0;
+    document.querySelectorAll(NOTIFICATION_SELECTOR).forEach((container) => {
+      removed += limitContainer(container);
     });
     return removed;
   }
 
-  // Hàm này chỉ để dùng thủ công trong DevTools nếu cần dọn ngay các notice đang hiện.
-  function clearAllNotices(root) {
-    if (!root || !root.querySelectorAll) return 0;
-    let removed = 0;
-    root.querySelectorAll(WRAPPER_SELECTOR).forEach((wrapper) => {
-      try {
-        wrapper.remove();
-        removed += 1;
-      } catch (error) {
-        try {
-          if (wrapper.parentNode) {
-            wrapper.parentNode.removeChild(wrapper);
-            removed += 1;
-          }
-        } catch (ignored) {
-          // Ignore a node React đã tháo khỏi DOM.
-        }
-      }
+  // Theo dõi riêng từng portal notification, thay vì nghe toàn bộ DOM của trang.
+  // Đây là phần quan trọng để userscript không tạo thêm lag khi danh sách chat render lại.
+  const watchedContainers = new WeakSet();
+  function watchContainer(container) {
+    if (!container || watchedContainers.has(container)) return;
+    watchedContainers.add(container);
+
+    limitContainer(container);
+
+    if (typeof MutationObserver !== 'function') return;
+    const observer = new MutationObserver(() => {
+      // Notification container thường chỉ có vài node; quét phạm vi nhỏ này là O(số notice),
+      // không quét lại danh sách hội thoại của Pancake.
+      limitContainer(container);
     });
-    return removed;
+    observer.observe(container, { childList: true, subtree: true });
   }
 
-  function collectNotices(node, result) {
-    if (!node) return;
-    const element = node.nodeType === 1 ? node : node.parentElement;
-    if (!element) return;
-
-    const parentNotice = element.closest && element.closest(NOTICE_SELECTOR);
-    if (parentNotice) result.add(parentNotice);
-    if (element.matches && element.matches(NOTICE_SELECTOR)) result.add(element);
-    if (element.querySelectorAll) {
-      element.querySelectorAll(NOTICE_SELECTOR).forEach((notice) => result.add(notice));
+  function discoverFromBodyChild(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (node.matches && node.matches(NOTIFICATION_SELECTOR)) {
+      watchContainer(node);
+      return;
+    }
+    // Chỉ chạy khi một node trực tiếp dưới body vừa được thêm; không chạy cho từng mutation
+    // bên trong toàn trang.
+    if (node.querySelectorAll) {
+      node.querySelectorAll(NOTIFICATION_SELECTOR).forEach(watchContainer);
     }
   }
 
-  function start(root) {
-    if (!root) return;
+  function attachToBody(body) {
+    if (!body) return;
 
-    // Dọn các thông báo đã xuất hiện trước khi userscript chạy.
-    clearUnreadSuccessNotices(root);
+    // Xử lý các notice đã tồn tại trước khi userscript kịp khởi động.
+    body.querySelectorAll(NOTIFICATION_SELECTOR).forEach(watchContainer);
 
-    if (typeof MutationObserver === 'function') {
-      const observer = new MutationObserver((records) => {
-        const notices = new Set();
-        records.forEach((record) => {
-          collectNotices(record.target, notices);
-          Array.from(record.addedNodes || []).forEach((node) => collectNotices(node, notices));
-        });
-        notices.forEach(removeNotice);
+    if (typeof MutationObserver !== 'function') return;
+    const bodyObserver = new MutationObserver((records) => {
+      records.forEach((record) => {
+        // Chỉ theo dõi child trực tiếp của body. Ant Design mặc định tạo portal notification
+        // trực tiếp dưới body; không đặt subtree=true ở đây để tránh bắt mutation của chat list.
+        Array.from(record.addedNodes || []).forEach(discoverFromBodyChild);
       });
+    });
+    bodyObserver.observe(body, { childList: true });
+  }
 
-      // Notification của Ant Design được render dưới body bằng portal, nên theo dõi toàn bộ document.
-      observer.observe(root, { childList: true, subtree: true });
+  function start() {
+    if (document.body) {
+      attachToBody(document.body);
+      return;
     }
 
-    // API tùy chọn cho DevTools: chỉ dọn notice chưa đọc hoặc dọn toàn bộ notice.
-    window.__PANCAKE_CLEAR_UNREAD_NOTIFICATIONS__ = () => clearUnreadSuccessNotices(root);
-    window.__PANCAKE_CLEAR_ALL_NOTIFICATIONS__ = () => clearAllNotices(root);
+    // Ở document-start, body có thể chưa được tạo. Observer này chỉ theo dõi child trực tiếp
+    // của html cho đến khi thấy body rồi tự ngắt.
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      const bootObserver = new MutationObserver(() => {
+        if (!document.body) return;
+        bootObserver.disconnect();
+        attachToBody(document.body);
+      });
+      bootObserver.observe(document.documentElement, { childList: true });
+    } else {
+      document.addEventListener('DOMContentLoaded', () => attachToBody(document.body), { once: true });
+    }
   }
 
-  if (document.documentElement) {
-    start(document.documentElement);
-  } else {
-    document.addEventListener('DOMContentLoaded', () => start(document.documentElement), { once: true });
-  }
+  // API tùy chọn cho DevTools; tự động giới hạn vẫn chỉ giữ lại một notice phù hợp.
+  window.__PANCAKE_LIMIT_NOTIFICATIONS__ = limitAllKnownContainers;
+  window.__PANCAKE_CLEAR_ALL_NOTIFICATIONS__ = () => {
+    let removed = 0;
+    document.querySelectorAll(WRAPPER_SELECTOR).forEach((wrapper) => {
+      if (removeWrapper(wrapper)) removed += 1;
+    });
+    return removed;
+  };
+
+  start();
 })();
