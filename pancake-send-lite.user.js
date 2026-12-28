@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.33-safe-api-liveclip-fast-quota
+// @version      1.93.12.34-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.33-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.34-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -4314,6 +4314,54 @@
   const socketLastPublishAt = {};
   // 🔥 [FIX-TỐC-ĐỘ] 4ms = 250 khung/s/page → 2 page = 500/s. An toàn cho FB MQTT (đã test 6ms ổn).
   const SOCKET_MIN_PACE_MS = 4;
+  /* [v1.93.12.30] CỬA SỔ NỢ ACK ACK (ACK-window): trần số frame ĐÃ BẮT tay publish mà CHƯA phân xử xong
+   * (chưa có gói phản hồi / chưa hết cửa sổ nghe) TRÊN MỖI PAGE. Đây là phanh còn thiếu ở đường
+   * ban-nha: nhịp phát (pace 4ms ≈ 250/s) và cổng wave đều không nhìn thấy nợ ACK — slot nhả ngay
+   * khi publish — nên khi ACK trượt dần (lô 18.178 chat 14:07: nợ phình hàng nghìn, ACK cuối ~5s,
+   * 323 ca hết hạn chờ + flood reject về muộn một cục), script vẫn bắn tiếp vào hàng đợi đang phình.
+   * Window biến nhịp phát thành tự-điều-tiết: ACK chậm tới đâu, nhịp phát chậm tới đó, backlog phía
+   * server bị chặn ở trần này. Ngày khỏe nợ tự nhiên ~230-330 (Little: 219/s × ~1,3s) nên 512 không
+   * chặn oan. Đặt ngưỡng về Infinity là tắt hẳn (không cần revert).
+   * Giải phóng nợ ĐÚNG 1 LẦN/frame tại các điểm settle duy nhất trong socketPublishSend:
+   * gói phản hồi đã về (classify có payload), publish ném lỗi ngay (không có gói), hoặc hết cửa sổ
+   * nghe — điểm chặn cuối chống rò rỉ. */
+  const ACK_WINDOW_PER_PAGE = 512;
+  const ackDebtByPage = {}; // pid -> { n, peak, blocked, silentRel }
+  function ackWindowState(pid) {
+    const k = String(pid || '');
+    let st = ackDebtByPage[k];
+    if (!st) st = ackDebtByPage[k] = { n: 0, peak: 0, blocked: 0, silentRel: 0 };
+    return st;
+  }
+  async function ackWindowAcquire(pid) {
+    const st = ackWindowState(pid);
+    let waited = false;
+    while (st.n >= ACK_WINDOW_PER_PAGE && !state.stopRequested) {
+      if (!waited) { waited = true; st.blocked++; }
+      await sleepUntil(Date.now() + 50, 'ack-window');
+    }
+    st.n++;
+    if (st.n > st.peak) st.peak = st.n;
+    return { pid: String(pid || ''), done: false };
+  }
+  function ackWindowRelease(ticket, why) {
+    try {
+      if (!ticket || ticket.done) return;
+      ticket.done = true;
+      const st = ackWindowState(ticket.pid);
+      if (st.n > 0) st.n--;
+      if (why === 'listen-expired') st.silentRel++;
+    } catch (e) { /* ignore */ }
+  }
+  function ackWindowStats() {
+    let blocked = 0, peak = 0, silentRel = 0;
+    for (const k in ackDebtByPage) {
+      const s = ackDebtByPage[k];
+      blocked += s.blocked; silentRel += s.silentRel;
+      if (s.peak > peak) peak = s.peak;
+    }
+    return { blocked: blocked, peak: peak, silentRel: silentRel };
+  }
   async function paceSocketPublish(pageId) {
     const pid = String(pageId || '');
     if (!pid) return;
@@ -4481,6 +4529,11 @@
       version_id: '9942677559150662',
       tasks: tasks,
     };
+    /* [v1.93.12.30] Chiếm một ô cửa sổ nợ ACK TRƯỚC khi bắn (sau các chốt socket sống/đồng bộ,
+     * trước nhịp phát). Release nằm ở classify() (gói đã về), nhánh publish-lỗi-ngay và điểm hết
+     * cửa sổ nghe trong socketPublishSend — xem ackWindowRelease. */
+    const ackDebtTicket = await ackWindowAcquire(pageId);
+    const releaseAckDebt = (why) => ackWindowRelease(ackDebtTicket, why);
     await paceSocketPublish(pageId);
     const publishedAt = Date.now();
     // [v1.91.76] Log lượt 10k: ACK TB 2317ms · MAX 15544ms, bucket ≥5s có 420 ca ⇒ ngưỡng
@@ -4578,6 +4631,7 @@
                 clearTimeout(myEntry.clearTimeout);
                 delete helper.PENDING_MESSAGES[myKey];
               }
+              releaseAckDebt('listen-expired'); // chặn cuối chống rò rỉ: trả nợ tại đây nếu classify chưa kịp trả (gói về muộn sát mốc hết nghe / không theo dõi được entry)
             } catch (e0) { /* ignore */ }
           });
         } catch (e1) { /* ignore */ }
@@ -4657,6 +4711,7 @@
     const classify = (g, lateMode) => {
       if (ownerRun !== runSeq) return { kind: 'stale' };
       if (!(g && g.payload)) {
+        if (!g) releaseAckDebt('puberr'); // publish ném lỗi ngay, không có gói nào ⇒ frame không đi, trả nợ ngay (object timedOut là truthy ⇒ vẫn giữ nợ tới khi gói về hoặc hết cửa sổ nghe)
         /* [v1.92.49] ACK về muộn mà KHÔNG có payload ⇒ không kết luận được gì. Trước đây nhánh
          * này im lặng hoàn toàn nên dòng 🔔 không phân biệt được "muộn và không xử lý được" với
          * "không có ca muộn nào". Nay đếm riêng để lần sau đọc được thật. */
@@ -4669,6 +4724,7 @@
         // bắn lần 2. 'dead' thật (socket chết TRƯỚC khi publish) đã bị chặn ở đầu hàm.
         return { kind: 'noack', publishedAt: publishedAt };
       }
+      releaseAckDebt('resp'); // gói phản hồi đã về tới callback của chính frame này (định tuyến theo request_id) ⇒ server đã xử lý xong ⇒ trả nợ cửa sổ ACK
       socketNoAckStreak[pageId] = 0;
       let resp = null;
       try { resp = JSON.parse(stripJsonPrefix(g.payload)); } catch (e) {
@@ -9653,7 +9709,7 @@
     if (done) {
       if (!batchStats.finalLogged) {
         batchStats.finalLogged = true;
-        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend);
+        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel);
       }
       markSendIdleIfSettled();
     }
