@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.38-safe-api-liveclip-fast-quota
+// @version      1.93.12.39-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.38-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.39-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -1385,7 +1385,7 @@
     const m = String(location.pathname || '').match(/\/(\d{6,})/);
     return m ? m[1] : '';
   }
-  /* [v1.93.12.38] Ô CHỌN THẺ KHI TẢI DANH SÁCH — lấy danh sách thẻ của page hiện tại rồi lọc
+  /* [v1.93.12.39] Ô CHỌN THẺ KHI TẢI DANH SÁCH — lấy danh sách thẻ của page hiện tại rồi lọc
    * NGAY TỪ SERVER bằng đường forceTags sẵn có trong buildListRequest (tags=[id…], mode=OR:
    * server tự trả đúng chat dính thẻ). Nguồn tên thẻ theo thứ tự: Redux của app → settings
    * của page → cache localStorage → id suy từ danh sách đã tải. Không chọn thẻ nào = tải
@@ -1409,6 +1409,9 @@
     return out;
   }
   function tagOptionsFromRedux() {
+    // Chỉ đọc các đường quen tên (rẻ, không quét cả cây state — quét sâu vừa chậm vừa dễ nhầm
+    // mảng khách khác thành thẻ). Đường API trong fetchTagOptionsForPage là đường chính;
+    // hàm này chỉ là dự phòng khi API không có thẻ.
     try {
       const st = getReduxState() || {};
       const cands = [
@@ -1420,41 +1423,42 @@
         st.auth && st.auth.settings && st.auth.settings.tags,
       ];
       for (const c of cands) { const o = tagOptionsFromArray(c, true); if (o.length) return o; }
-      for (const k of Object.keys(st)) {
-        const o = tagOptionsFromArray(st[k], true);
-        if (o.length) return o;
-        const sub = st[k];
-        if (sub && typeof sub === 'object') {
-          for (const k2 of Object.keys(sub)) {
-            const o2 = tagOptionsFromArray(sub[k2], true);
-            if (o2.length) return o2;
-          }
-        }
-      }
     } catch (e) { /* ignore */ }
     return [];
   }
   async function fetchTagOptionsForPage(pageId) {
-    const fromRedux = tagOptionsFromRedux();
-    if (fromRedux.length) return fromRedux;
-    try {
-      const token = getToken();
-      if (token && pageId) {
-        const res = await fetch(apiBase() + '/v1/pages/' + encodeURIComponent(pageId) + '/settings?access_token=' + encodeURIComponent(token) + '&client_version=0', {
-          headers: { Accept: 'application/json' }, credentials: 'include',
-        });
-        const j = res && res.json ? await res.json().catch(() => null) : null;
-        if (j) {
-          const cands = [j.tags, j.page_tags, j.data && j.data.tags, j.settings && j.settings.tags];
-          for (const c of cands) { const o = tagOptionsFromArray(c, true); if (o.length) return o; }
-          for (const kk of Object.keys(j)) {
-            const o = tagOptionsFromArray(j[kk], true);
-            if (o.length) return o;
+    // [v1.93.12.39] ĐƯỜNG CHÍNH: gọi thẳng API thẻ của page (một request nhỏ, trả ngay) thay vì
+    // mò Redux/settings lớn. Thử lần lượt: /pages/{id}/tags → /pages/{id}/settings (dự phòng)
+    // → Redux các đường quen tên (dự phòng cuối). Mỗi thử tối đa 6s, hỏng thì xuống đường sau.
+    const token = getToken();
+    const tries = [];
+    if (token && pageId) {
+      tries.push(apiBase() + '/v1/pages/' + encodeURIComponent(pageId) + '/tags?access_token=' + encodeURIComponent(token));
+      tries.push(apiBase() + '/v1/pages/' + encodeURIComponent(pageId) + '/settings?access_token=' + encodeURIComponent(token) + '&client_version=0');
+    }
+    for (const url of tries) {
+      try {
+        const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        const tmId = ctl ? setTimeout(() => { try { ctl.abort(); } catch (e) { /* ignore */ } }, 6000) : null;
+        const res = await fetch(url, { headers: { Accept: 'application/json' }, credentials: 'include', signal: ctl ? ctl.signal : undefined }).catch(() => null);
+        if (tmId) clearTimeout(tmId);
+        if (!res || !res.ok) continue;
+        const j = await res.json().catch(() => null);
+        if (!j) continue;
+        const pools = [j, j.data, j.tags, j.page_tags, j.data && j.data.tags];
+        for (const pool of pools) {
+          const o = tagOptionsFromArray(pool, true);
+          if (o.length) return o;
+          if (pool && typeof pool === 'object' && !Array.isArray(pool)) {
+            for (const kk of Object.keys(pool)) {
+              const o2 = tagOptionsFromArray(pool[kk], true);
+              if (o2.length) return o2;
+            }
           }
         }
-      }
-    } catch (e) { /* ignore */ }
-    return [];
+      } catch (e) { /* ignore */ }
+    }
+    return tagOptionsFromRedux();
   }
   function tagOptionsFromRows() {
     try {
@@ -13369,7 +13373,7 @@
       }
       // [v1.92.43d] Bấm ⚡ = TẢI MỚI (không cần SHIFT). Không còn nhánh "dùng lại danh sách" ở đây.
       const scanOptsBtn = { full: true, force: true };
-      const pickedTags = scanTagIdsSelected(); // [v1.93.12.38] thẻ chọn ở ô 🏷 phía trên
+      const pickedTags = scanTagIdsSelected(); // [v1.93.12.39] thẻ chọn ở ô 🏷 phía trên
       if (pickedTags.length) {
         scanOptsBtn.forceTags = pickedTags;
         logLine('🏷 Tải danh sách lọc theo ' + pickedTags.length + ' thẻ đã chọn (server lọc sẵn).');
@@ -13377,7 +13381,7 @@
       await scanFullList(scanOptsBtn);
       render();
     });
-    /* [v1.93.12.38] Ô CHỌN THẺ KHI TẢI DANH SÁCH — gắn sau nút ⚡ */
+    /* [v1.93.12.39] Ô CHỌN THẺ KHI TẢI DANH SÁCH — gắn sau nút ⚡ */
     const tagSelEl = root.getElementById('ssb-tag-filter');
     const tagHintEl = root.getElementById('ssb-tag-hint');
     function scanTagIdsSelected() {
@@ -13424,6 +13428,7 @@
           if (saved.indexOf(t.id) > -1) op.selected = true;
           tagSelEl.appendChild(op);
         }
+        if (forceRefresh && opts2.length) logLine('🏷 Đã lấy ' + opts2.length + ' thẻ của page hiện tại.');
         if (tagHintEl) tagHintEl.textContent = opts2.length ? scanTagHintText() : 'Chưa lấy được danh sách thẻ — bấm ↻ Thẻ để thử lại.';
       } catch (e) { /* ignore */ }
     }
