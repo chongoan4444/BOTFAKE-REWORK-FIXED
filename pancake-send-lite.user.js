@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.40-safe-api-liveclip-fast-quota
+// @version      1.93.12.41-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.40-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.41-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -1385,7 +1385,7 @@
     const m = String(location.pathname || '').match(/\/(\d{6,})/);
     return m ? m[1] : '';
   }
-  /* [v1.93.12.40] Ô CHỌN THẺ KHI TẢI DANH SÁCH — lấy danh sách thẻ của page hiện tại rồi lọc
+  /* [v1.93.12.41] Ô CHỌN THẺ KHI TẢI DANH SÁCH — lấy danh sách thẻ của page hiện tại rồi lọc
    * NGAY TỪ SERVER bằng đường forceTags sẵn có trong buildListRequest (tags=[id…], mode=OR:
    * server tự trả đúng chat dính thẻ). Nguồn tên thẻ theo thứ tự: Redux của app → settings
    * của page → cache localStorage → id suy từ danh sách đã tải. Không chọn thẻ nào = tải
@@ -1441,27 +1441,56 @@
     } catch (e) { /* ignore */ }
     return [];
   }
-  let tagFetchDiag = { source: '', status: 0 };
+  function findTagOptionsDeep(root) {
+    // Dự phòng cuối: tìm sâu CÓ GIỚI HẠN (sâu ≤3, tối đa 4000 nút, bỏ qua mảng dài và các
+    // khóa conversation/customer/message/quick) một mảng/map thẻ thật trong JSON đã tải
+    // hoặc Redux. Chỉ chạy khi mọi đường trên đều trống.
+    let budget = 4000;
+    const seen = new Set();
+    const skipKey = /conversation|customer|message|quick|repl/i;
+    const walk = (v, depth) => {
+      if (!v || typeof v !== 'object' || depth > 3 || budget-- <= 0) return null;
+      if (seen.has(v)) return null;
+      seen.add(v);
+      const direct = tagOptionsFromArray(v, true);
+      if (direct.length >= 2) return direct;
+      if (Array.isArray(v)) {
+        if (v.length > 200) return null;
+        for (const it of v) { const r = walk(it, depth + 1); if (r) return r; }
+        return null;
+      }
+      for (const kk of Object.keys(v)) {
+        if (skipKey.test(kk)) continue;
+        const r = walk(v[kk], depth + 1);
+        if (r) return r;
+      }
+      return null;
+    };
+    try { return walk(root, 0) || []; } catch (e) { return []; }
+  }
+  let tagFetchDiag = { source: '', status: 0, tries: [] };
   async function fetchTagOptionsForPage(pageId) {
-    // [v1.93.12.40] ĐƯỜNG CHÍNH: API thẻ của page bằng đúng kiểu header Axios của app (bản .35 gửi
+    // [v1.93.12.41] ĐƯỜNG CHÍNH: API thẻ của page bằng đúng kiểu header Axios của app (bản .35 gửi
     // Accept: application/json thuần → server trả 406). Thử /tags → /settings → Redux; ghi
     // nguồn thắng vào tagFetchDiag để dòng log khi bấm ↻ Thẻ hiện rõ đường nào ăn.
-    tagFetchDiag = { source: '', status: 0 };
+    tagFetchDiag = { source: '', status: 0, tries: [] };
     const token = getToken();
     const tries = [];
     if (token && pageId) {
       tries.push({ src: 'API /tags', url: apiBase() + '/v1/pages/' + encodeURIComponent(pageId) + '/tags?access_token=' + encodeURIComponent(token) + '&client_version=0' });
       tries.push({ src: 'settings', url: apiBase() + '/v1/pages/' + encodeURIComponent(pageId) + '/settings?access_token=' + encodeURIComponent(token) + '&client_version=0' });
     }
+    const fetchedJsons = [];
     for (const tr of tries) {
       try {
         const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         const tmId = ctl ? setTimeout(() => { try { ctl.abort(); } catch (e) { /* ignore */ } }, 6000) : null;
         const res = await fetch(tr.url, { headers: { Accept: 'application/json, text/plain, */*' }, credentials: 'include', signal: ctl ? ctl.signal : undefined }).catch(() => null);
         if (tmId) clearTimeout(tmId);
-        if (!res || !res.ok) { if (res) tagFetchDiag.status = res.status; continue; }
+        if (!res || !res.ok) { if (res) { tagFetchDiag.status = res.status; tagFetchDiag.tries.push(tr.src + ' HTTP ' + res.status); } else { tagFetchDiag.tries.push(tr.src + ' lỗi mạng'); } continue; }
         const j = await res.json().catch(() => null);
         if (!j) continue;
+        fetchedJsons.push(j);
         const pools = [j, j.data, j.tags, j.page_tags, j.data && j.data.tags];
         for (const pool of pools) {
           const o = tagOptionsFromArray(pool, true);
@@ -1474,11 +1503,21 @@
           }
         }
         tagFetchDiag.status = res.status;
+        tagFetchDiag.tries.push(tr.src + ' HTTP ' + res.status + ' (0 thẻ)');
       } catch (e) { /* ignore */ }
     }
     const fromRedux = tagOptionsFromRedux();
-    if (fromRedux.length) tagFetchDiag.source = 'Redux';
-    return fromRedux;
+    if (fromRedux.length) { tagFetchDiag.source = 'Redux'; return fromRedux; }
+    for (const fj of fetchedJsons) {
+      const deep = findTagOptionsDeep(fj);
+      if (deep.length) { tagFetchDiag.source = 'deep-scan'; return deep; }
+    }
+    try {
+      const deepR = findTagOptionsDeep(getReduxState());
+      if (deepR.length) { tagFetchDiag.source = 'deep-scan'; return deepR; }
+    } catch (e) { /* ignore */ }
+    tagFetchDiag.tries.push('Redux/deep 0 thẻ');
+    return [];
   }
   function tagOptionsFromRows() {
     try {
@@ -13393,7 +13432,7 @@
       }
       // [v1.92.43d] Bấm ⚡ = TẢI MỚI (không cần SHIFT). Không còn nhánh "dùng lại danh sách" ở đây.
       const scanOptsBtn = { full: true, force: true };
-      const pickedTags = scanTagIdsSelected(); // [v1.93.12.40] thẻ chọn ở ô 🏷 phía trên
+      const pickedTags = scanTagIdsSelected(); // [v1.93.12.41] thẻ chọn ở ô 🏷 phía trên
       if (pickedTags.length) {
         scanOptsBtn.forceTags = pickedTags;
         logLine('🏷 Tải danh sách lọc theo ' + pickedTags.length + ' thẻ đã chọn (server lọc sẵn).');
@@ -13401,7 +13440,7 @@
       await scanFullList(scanOptsBtn);
       render();
     });
-    /* [v1.93.12.40] Ô CHỌN THẺ KHI TẢI DANH SÁCH — gắn sau nút ⚡ */
+    /* [v1.93.12.41] Ô CHỌN THẺ KHI TẢI DANH SÁCH — gắn sau nút ⚡ */
     const tagSelEl = root.getElementById('ssb-tag-filter');
     const tagHintEl = root.getElementById('ssb-tag-hint');
     function scanTagIdsSelected() {
@@ -13459,7 +13498,10 @@
           if (saved.indexOf(t.id) > -1) op.selected = true;
           tagSelEl.appendChild(op);
         }
-        if (forceRefresh && opts2.length) logLine('🏷 Đã lấy ' + opts2.length + ' thẻ (nguồn: ' + (tagFetchDiag.source || 'dự phòng') + (tagFetchDiag.status ? ', thử trước HTTP ' + tagFetchDiag.status : '') + ').');
+        if (forceRefresh) {
+          if (opts2.length) logLine('🏷 Đã lấy ' + opts2.length + ' thẻ (nguồn: ' + (tagFetchDiag.source || 'dự phòng') + (tagFetchDiag.tries && tagFetchDiag.tries.length ? ', đã thử: ' + tagFetchDiag.tries.join(' · ') : '') + ').');
+          else logLine('🏷 Chưa lấy được thẻ nào — đã thử: ' + ((tagFetchDiag.tries || []).join(' · ') || 'không gọi được API') + ' · Redux/deep 0. Gửi nguyên dòng này cho em.');
+        }
         if (tagHintEl) tagHintEl.textContent = opts2.length ? scanTagHintText() : 'Chưa lấy được danh sách thẻ — bấm ↻ Thẻ để thử lại.';
         populateTagsRunning = false;
       } catch (e) { populateTagsRunning = false; /* ignore */ }
