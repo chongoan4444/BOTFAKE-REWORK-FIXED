@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE FB-DIRECT BRIDGE
 // @namespace    salescript
-// @version      1.2.0
+// @version      1.3.0
 // @description  Cầu nối GM cho BOTFAKE: gửi tin thẳng qua business.facebook.com/messaging/send/ (đường dự phòng khi làn Extension bị bộ ngắt quá tải chặn). Script chính gọi qua window.__botfakeFbDirect.send({pageId, gid, text}). Không cài bridge này thì script chính giữ nguyên hành vi cũ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -25,6 +25,9 @@
   if (UW.__botfakeFbDirect) return;
 
   let _tokCache = null;      // { dtsg, cuser, at }
+  // [v1.3.0] thong ke de phan biet cho nghen: script goi don le tuan tu (spanMs lon, postMs nho)
+  // hay Tampermonkey/Facebook xu ly POST tuan tu (spanMs nho, postMs lon). Xem qua ping() o Console.
+  const _st = { sends: 0, posts: 0, conc: 0, maxConc: 0, postMsSum: 0, postMsMax: 0, firstAt: 0, lastAt: 0 };
   let _harvestFailAt = 0;
   const TOK_TTL_MS = 2 * 3600 * 1000;
 
@@ -148,6 +151,7 @@
       ];
       let dtsg = null;
       let cuserHtml = null;
+      let _harvestSrc = '';
       const diag = [];
       for (const [tag, url, tmo] of urls) {
         try {
@@ -164,7 +168,7 @@
             + (text.indexOf('name="email"') >= 0 ? 'L' : '');
           diag.push(tag + '=' + r.status + '/' + Math.round(text.length / 1024) + 'k' + (flags ? ':' + flags : ''));
           if (text) {
-            if (!dtsg) dtsg = _digDtsg(text);
+            if (!dtsg) { dtsg = _digDtsg(text); if (dtsg) _harvestSrc = tag; }
             if (!cuserHtml) cuserHtml = _digCUser(text);
           }
         } catch (e) {
@@ -180,7 +184,7 @@
         err.harvest = true;
         throw err;
       }
-      _tokCache = { dtsg, cuser: String(cuser), at: Date.now() };
+      _tokCache = { dtsg, cuser: String(cuser), at: Date.now(), src: _harvestSrc };
       return _tokCache;
     })();
     try {
@@ -196,6 +200,10 @@
   }
 
   async function send(args) {
+    _st.sends++;
+    const _entryAt = Date.now();
+    if (!_st.firstAt) _st.firstAt = _entryAt;
+    _st.lastAt = _entryAt;
     try {
       const pageId = String((args && args.pageId) || '');
       const gid = String((args && args.gid) || '');
@@ -226,6 +234,9 @@
       params.set('has_attachment', 'false');
 
       let resp = null;
+      const _postT0 = Date.now();
+      _st.conc++;
+      if (_st.conc > _st.maxConc) _st.maxConc = _st.conc;
       try {
         resp = await gmXhr({
           method: 'POST',
@@ -239,14 +250,22 @@
           timeout: 30000,
         });
       } catch (e) {
+        _st.posts++;
+        const _pm = Date.now() - _postT0;
+        _st.postMsSum += _pm; if (_pm > _st.postMsMax) _st.postMsMax = _pm;
+        _st.conc--;
         return { ok: false, error: 'transport: ' + (e && e.message || e), definitive: false };
       }
+      _st.posts++;
+      const _postMs = Date.now() - _postT0;
+      _st.postMsSum += _postMs; if (_postMs > _st.postMsMax) _st.postMsMax = _postMs;
+      _st.conc--;
       const clean = String(resp.text || '').replace(/^for \(;;\);/, '');
       let j = null;
       try { j = JSON.parse(clean); } catch (e) { /* j giữ null */ }
       const act = j && j.payload && j.payload.actions && j.payload.actions[0];
       if (act && act.message_id) {
-        return { ok: true, messageId: String(act.message_id) };
+        return { ok: true, messageId: String(act.message_id), src: tok.src || '', postMs: _postMs };
       }
       if (j && j.error) {
         let errStr = '';
@@ -264,6 +283,17 @@
 
   UW.__botfakeFbDirect = {
     send,
-    ping: () => ({ version: '1.2.0' }),
+    ping: () => ({
+      version: '1.3.0',
+      stats: {
+        sends: _st.sends,
+        posts: _st.posts,
+        maxConc: _st.maxConc,
+        postAvgMs: _st.posts ? Math.round(_st.postMsSum / _st.posts) : 0,
+        postMaxMs: _st.postMsMax,
+        spanMs: _st.firstAt ? (_st.lastAt - _st.firstAt) : 0,
+        harvestSrc: _tokCache ? (_tokCache.src || '') : '',
+      },
+    }),
   };
 })();
