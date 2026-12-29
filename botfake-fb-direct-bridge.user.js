@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE FB-DIRECT BRIDGE
 // @namespace    salescript
-// @version      1.3.0
+// @version      1.3.1
 // @description  Cầu nối GM cho BOTFAKE: gửi tin thẳng qua business.facebook.com/messaging/send/ (đường dự phòng khi làn Extension bị bộ ngắt quá tải chặn). Script chính gọi qua window.__botfakeFbDirect.send({pageId, gid, text}). Không cài bridge này thì script chính giữ nguyên hành vi cũ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -13,6 +13,7 @@
 // @match        https://socialos.vip/*
 // @grant        GM_xmlhttpRequest
 // @grant        GM.cookie
+// @grant        unsafeWindow
 // @connect      business.facebook.com
 // @connect      www.facebook.com
 // @run-at       document-start
@@ -284,7 +285,7 @@
   UW.__botfakeFbDirect = {
     send,
     ping: () => ({
-      version: '1.3.0',
+      version: '1.3.1',
       stats: {
         sends: _st.sends,
         posts: _st.posts,
