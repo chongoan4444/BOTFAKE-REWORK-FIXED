@@ -1,0 +1,21 @@
+{
+   "action": {
+   },
+   "background": {
+      "service_worker": "background.js",
+      "type": "module"
+   },
+   "default_locale": "vi",
+   "description": "__MSG_appDesc__",
+   "host_permissions": [ "*://*.facebook.com/", "*://*.pages.fm/", "*://*.pancake.vn/" ],
+   "icons": {
+      "128": "static/icon.png"
+   },
+   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvx8MdzCOgpklwe6R4JYWFgaA01r3K59+DuF1uycD6QjAWJ/r+de1rWqzxMzUsjcp3WkwHU6+cmeuOO6qewOkYljiVSc626RVWa81F+aFLACL9LsV2ZXHT8y8g5bGxoUEA/JfQ14WWik3aoeuTq1e6L95bRmbJ7xsPJvwrdUVXJEVcTSQF2GFsvB7qBlkFdOjSV43eYt5bAIIiNyWx7Uewv0gXNBr5OVV8pjeKYkSR95b3rbWhh9PU4NZQlIMJmGoM6vrKVfg80Ofb0rRzGT82y+wTFaAecVYdDrPnIgLhC9FnzsLbsXl/ES6GSOagWKKntb6ddWBv0+V7IA/1WQ/swIDAQAB",
+   "manifest_version": 3,
+   "name": "Re:marketing",
+   "options_page": "index.html",
+   "permissions": [ "cookies", "declarativeNetRequest", "webRequest", "notifications" ],
+   "update_url": "https://clients2.google.com/service/update2/crx",
+   "version": "1.1.7"
+}
