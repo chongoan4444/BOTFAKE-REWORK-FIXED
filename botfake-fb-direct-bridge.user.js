@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE FB-DIRECT BRIDGE
 // @namespace    salescript
-// @version      1.0.0
+// @version      1.1.0
 // @description  Cầu nối GM cho BOTFAKE: gửi tin thẳng qua business.facebook.com/messaging/send/ (đường dự phòng khi làn Extension bị bộ ngắt quá tải chặn). Script chính gọi qua window.__botfakeFbDirect.send({pageId, gid, text}). Không cài bridge này thì script chính giữ nguyên hành vi cũ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -48,75 +48,116 @@
     });
   }
 
-  function getCUserFromCookie() {
+  function _cookieListOnce(details) {
     return new Promise((resolve) => {
       try {
         if (typeof GM_cookie === 'undefined' || !GM_cookie || typeof GM_cookie.list !== 'function') return resolve(null);
         let done = false;
         const finish = (v) => { if (!done) { done = true; resolve(v); } };
-        const pick = (arr) => {
-          try {
-            const hit = (arr || []).find((c) => c && c.name === 'c_user');
-            return hit ? String(hit.value) : null;
-          } catch (e) { return null; }
-        };
-        const maybePromise = GM_cookie.list({ domain: 'facebook.com', name: 'c_user' }, (arr) => finish(pick(arr)));
+        const maybePromise = GM_cookie.list(details, (arr) => finish(Array.isArray(arr) ? arr : null));
         if (maybePromise && typeof maybePromise.then === 'function') {
-          maybePromise.then((arr) => finish(pick(arr))).catch(() => finish(null));
+          maybePromise.then((arr) => finish(Array.isArray(arr) ? arr : null)).catch(() => finish(null));
         }
         setTimeout(() => finish(null), 3000);
       } catch (e) { resolve(null); }
     });
   }
 
+  // [v1.1.0] cookie c_user tren trinh duyet co domain ".facebook.com" — truy van theo domain tran
+  // "facebook.com" (ban 1.0.0) khong khop nen luon null. Thu lan luot: list-all loc domain facebook,
+  // domain cham, domain tran, theo URL (kieu chrome.cookies.getAll ma extension dung).
+  async function getCUserFromCookie() {
+    const queries = [
+      { name: 'c_user' },
+      { domain: '.facebook.com', name: 'c_user' },
+      { domain: 'facebook.com', name: 'c_user' },
+      { url: 'https://www.facebook.com/', name: 'c_user' },
+    ];
+    for (const q of queries) {
+      const arr = await _cookieListOnce(q);
+      if (!arr) continue;
+      const hit = arr.find((c) => c && c.name === 'c_user' && hit_ok(c));
+      if (hit && hit.value) return String(hit.value);
+    }
+    return null;
+    function hit_ok(c) { return !c.domain || String(c.domain).indexOf('facebook.com') >= 0; }
+  }
+
+  // [v1.1.0] goc loi ban 1.0.0: GET business.facebook.com/ goc chi la vo redirect, khong chua token.
+  // Extension lay fb_dtsg bang cach mo popup adsmanager that roi sniff XHR — userscript khong sniff duoc
+  // nen fetch cac trang that co nhung DTSGInitialData trong HTML (www truoc), dung lai tai nguon dau tien
+  // co token. Cac loi song song dung chung 1 luot thu hoach (in-flight) thay vi race nhau.
+  let _harvestPromise = null;
   async function harvest() {
     const now = Date.now();
     if (_tokCache && (now - _tokCache.at) < TOK_TTL_MS) return _tokCache;
+    if (_harvestPromise) return _harvestPromise;
     if (_harvestFailAt && (now - _harvestFailAt) < 5000) {
       const err = new Error('harvest-failed-recently');
       err.harvest = true;
       throw err;
     }
-    let html = '';
-    try {
-      const r = await gmXhr({
-        method: 'GET',
-        url: 'https://business.facebook.com/',
-        headers: { accept: 'text/html,application/xhtml+xml' },
-        timeout: 20000,
-      });
-      html = r.text || '';
-    } catch (e) {
-      _harvestFailAt = Date.now();
-      const err = new Error('harvest-transport: ' + (e && e.message || e));
-      err.harvest = true;
-      throw err;
-    }
-    let dtsg = null;
-    try {
-      const m = html.match(/<script[^>]*id="DTSGInitialData"[^>]*>([\s\S]*?)<\/script>/);
-      if (m) {
-        const j = JSON.parse(m[1]);
-        if (j && j.token) dtsg = j.token;
+    _harvestPromise = (async () => {
+      const urls = [
+        ['www', 'https://www.facebook.com/'],
+        ['ads', 'https://www.facebook.com/adsmanager'],
+        ['biz', 'https://business.facebook.com/latest/'],
+        ['bizroot', 'https://business.facebook.com/'],
+      ];
+      let dtsg = null;
+      let html = '';
+      const diag = [];
+      for (const [tag, url] of urls) {
+        try {
+          const r = await gmXhr({
+            method: 'GET',
+            url,
+            headers: { accept: 'text/html,application/xhtml+xml' },
+            timeout: 20000,
+          });
+          const text = r.text || '';
+          diag.push(tag + '=' + r.status + '/' + text.length);
+          if (!html && text) html = text;
+          if (text) {
+            const m = text.match(/<script[^>]*id="DTSGInitialData"[^>]*>([\s\S]*?)<\/script>/);
+            if (m) {
+              try {
+                const j = JSON.parse(m[1]);
+                if (j && j.token) dtsg = j.token;
+              } catch (e) { /* giữ null */ }
+            }
+            if (!dtsg) {
+              const m2 = text.match(/"fb_dtsg"\s*:\s*"([^"]{8,})"/) || text.match(/name="fb_dtsg"[^>]*value="([^"]+)"/);
+              if (m2) dtsg = m2[1];
+            }
+          }
+        } catch (e) {
+          diag.push(tag + '=ERR');
+        }
+        if (dtsg) break;
       }
-      if (!dtsg) {
-        const m2 = html.match(/"fb_dtsg"\s*:\s*"([^"]{8,})"/) || html.match(/name="fb_dtsg"[^>]*value="([^"]+)"/);
-        if (m2) dtsg = m2[1];
+      let cuser = await getCUserFromCookie();
+      if (!cuser && html) {
+        const m3 = html.match(/"c_user"\s*:\s*"?\d{5,}/) || html.match(/c_user=(\d{5,})/);
+        if (m3) {
+          const mm = m3[0].match(/(\d{5,})/);
+          if (mm) cuser = mm[1];
+        }
       }
-    } catch (e) { /* giữ null */ }
-    let cuser = await getCUserFromCookie();
-    if (!cuser) {
-      const m3 = html.match(/"c_user"\s*:\s*"?(\d{5,})/) || html.match(/c_user=(\d{5,})/);
-      if (m3) cuser = m3[1];
+      if (!dtsg || !cuser) {
+        _harvestFailAt = Date.now();
+        const err = new Error('harvest-incomplete dtsg=' + !!dtsg + ' cuser=' + !!cuser + ' [' + diag.join(' ') + ']');
+        err.harvest = true;
+        throw err;
+      }
+      _tokCache = { dtsg, cuser: String(cuser), at: Date.now() };
+      return _tokCache;
+    })();
+    try {
+      return await _harvestPromise;
+    } finally {
+      _harvestPromise = null;
     }
-    if (!dtsg || !cuser) {
-      _harvestFailAt = Date.now();
-      const err = new Error('harvest-incomplete dtsg=' + !!dtsg + ' cuser=' + !!cuser);
-      err.harvest = true;
-      throw err;
-    }
-    _tokCache = { dtsg, cuser: String(cuser), at: now };
-    return _tokCache;
   }
 
   function genOfflineThreadingID(now) {
@@ -147,10 +188,10 @@
       params.set('body', text);
       params.set('message_id', otid);
       params.set('offline_threading_id', otid);
-      params.append('specific_to_list[0]', 'fbid:' + pageId);
-      params.append('specific_to_list[1]', 'fbid:' + tok.cuser);
+      params.append('specific_to_list[0]', 'fbid:' + gid);
+      params.append('specific_to_list[1]', 'fbid:' + pageId); // [v1.1.0] đúng hình extension b392 (bản 1.0.0 thiếu gid người nhận)
       params.set('timestamp', String(now));
-      params.set('request_user_id', tok.cuser);
+      params.set('request_user_id', pageId); // gửi như trang (page_unified_inbox), fb_dtsg vẫn thuộc phiên user
       params.set('fb_dtsg', tok.dtsg);
       params.set('has_attachment', 'false');
 
@@ -193,6 +234,6 @@
 
   UW.__botfakeFbDirect = {
     send,
-    ping: () => ({ version: '1.0.0' }),
+    ping: () => ({ version: '1.1.0' }),
   };
 })();
