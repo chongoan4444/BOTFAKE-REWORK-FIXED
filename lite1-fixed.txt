@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.30-w200.127-nolock-quota
+// @version      1.93.12.31-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.30-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.31-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5599,13 +5599,29 @@
     // (đúng guianh1.har: 2 content_ids → 2 fb_ids trong ~30ms). fbIds của chat này giữ ở
     // ctx.nonReusableFbIds — tách hẳn fbId đơn của đường 1 ảnh bên dưới.
     const _items = normalizePhotoItems(photo);
+    /* [v1.93.12.31] NHỚ LỖI BIND (#100) CHO ĐÚNG CHAT NÀY: chuẩn bị (prepareDirectCtx) bind
+     * fail rồi kênh Socket/Ext lại bind lại đúng conv+ảnh đó thêm lần nữa — vô ích vì (#100)
+     * là phán quyết dứt khoát theo từng hội thoại (FB #100 không tải được ảnh cho người dùng
+     * này; code hiện tại cũng đã coi (#100) là definitive ở isDefinitiveNotSent). Chỉ nhớ
+     * đúng lỗi (#100), giữ 60s — đủ phủ prep->Socket trong cùng một lượt xử lý chat, còn
+     * lượt thử lại sau wave vẫn bind lại từ đầu; forceFresh luôn bỏ qua sổ này. Lỗi mạng /
+     * 5xx / 429 KHÔNG nhớ (retry của uploadPhotoForPageRaw đã lo, kênh sau được thử lại). */
+    const _bindSig = String(pageId || '') + '|' + String(convId || '') + '|'
+      + _items.map((x) => ((x && (x.id || x.url)) || '')).join(',');
+    const _memoHit = (!forceFresh && ctx && ctx.photoBindFail && ctx.photoBindFail.sig === _bindSig
+      && (Date.now() - (ctx.photoBindFail.at || 0)) < 60000) ? ctx.photoBindFail : null;
     if (_items.length > 1) {
       if (!forceFresh && ctx && Array.isArray(ctx.nonReusableFbIds) && ctx.nonReusableFbIds.length >= _items.length) {
         return Promise.resolve({ ok: true, fbId: ctx.nonReusableFbIds[0], fbIds: ctx.nonReusableFbIds.slice() });
       }
+      if (_memoHit) { try { photoUpStats.memoHit++; } catch (eMh) { /* ignore */ } return Promise.resolve({ ok: false, error: _memoHit.error }); }
       return photoUploadLane(() => uploadPhotoForPage(pageId, photo, { reusable: false, convId: convId }))
         .then((up) => {
           if (up && up.ok && up.fbIds && ctx) ctx.nonReusableFbIds = up.fbIds;
+          if (ctx) {
+            if (up && up.ok) ctx.photoBindFail = null;
+            else if (up && /\(#100\)/.test(String(up.error || ''))) ctx.photoBindFail = { sig: _bindSig, error: String(up.error), at: Date.now() };
+          }
           return up;
         })
         .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
@@ -5621,10 +5637,15 @@
         return Promise.resolve({ ok: true, fbId: pooledFbId });
       }
     }
+    if (_memoHit) { try { photoUpStats.memoHit++; } catch (eMh2) { /* ignore */ } return Promise.resolve({ ok: false, error: _memoHit.error }); }
     return photoUploadLane(() => uploadPhotoForPage(pageId, photo, { reusable: false, convId: convId }))
       .then((up) => {
         if (up && up.ok && up.fbId && ctx) {
           ctx.nonReusableFbId = up.fbId;
+        }
+        if (ctx) {
+          if (up && up.ok) ctx.photoBindFail = null;
+          else if (up && /\(#100\)/.test(String(up.error || ''))) ctx.photoBindFail = { sig: _bindSig, error: String(up.error), at: Date.now() };
         }
         return up;
       })
@@ -6897,7 +6918,7 @@
    * chat ⇒ 6 920 lệnh phụ nằm TRONG lúc giữ slot main. Trước bản này KHÔNG có một con số nào
    * về khâu đó trong TỔNG HỢP nên mọi kết luận về tốc độ đều là suy đoán. Nay đo đủ để lần sau
    * trả lời được bằng số: upload chiếm bao nhiêu ms/chat, bao nhiêu ca lỗi. */
-  const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0 };
+  const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0, extSkip: 0, memoHit: 0 };
   async function uploadPhotoForPage(pageId, photo, opts) {
     const _tUp = Date.now();
     let _up;
@@ -6953,11 +6974,26 @@
     }
     // Fallback sang UPLOAD_INBOX_PHOTO qua Extension Pancake (đúng hàm E tại @883200 trong _app)
     const adapter = window.__ExtensionAdapter__;
-    if (adapter && typeof adapter.send === 'function') {
+    /* [v1.93.12.31] EXT CHẾT => BỎ FALLBACK NGAY, KHÔNG ĐỐT 25s/item giữ slot photoUploadLane.
+     * HAR + log lượt ảnh 09:23 (24 447 chat): bind fail (#100) chỉ ~0,23s nhưng fallback
+     * UPLOAD_INBOX_PHOTO chờ đủ 25s trong khi Ext đã chết cả lô (isExtRunDead) — 96 slot
+     * làn ảnh bị giữ hết bởi thời gian chờ, bind thật chỉ bay ~4 lệnh/s, cổng wave phình
+     * 43–75s. Phán quyết "Ext chết" này trước đây chỉ được tôn trọng ở đường dò gid và
+     * hàng đợi Ext, thiếu mỗi đường ảnh. Bộ ngắt quá tải đang mở cũng coi là không bắn
+     * (Ext không phản hồi thì lệnh upload cũng chỉ nằm chờ hết timeout). Bỏ fallback
+     * KHÔNG đổi kết quả cuối — vẫn trả lỗi bind gốc — chỉ bỏ thời gian chờ vô ích;
+     * Ext sống và không mở ngắt thì fallback giữ nguyên như cũ. */
+    let extUploadDead = false;
+    try { extUploadDead = isExtRunDead() || isExtBreakerOpen(); } catch (eDead0) { extUploadDead = false; }
+    if (extUploadDead && adapter && typeof adapter.send === 'function') { try { photoUpStats.extSkip++; } catch (eSt0) { /* ignore */ } }
+    if (adapter && typeof adapter.send === 'function' && !extUploadDead) {
       try {
         const extFbIds = [];
         for (const it of bindItems) {
           if (!it.url) { extFbIds.length = 0; break; }
+          /* [v1.93.12.31] Ext có thể chết giữa vòng đa ảnh (hoặc bấm Dừng): dừng fallback
+           * ngay thay vì đốt thêm 25s cho item kế tiếp. */
+          try { if (state.stopRequested || isExtRunDead() || isExtBreakerOpen()) { extFbIds.length = 0; break; } } catch (eDead1) { /* ignore */ }
           const sep = it.url.indexOf('?') > -1 ? '&' : '?';
           const extRes = await extSendLane(() => adapter.send({
             type: 'UPLOAD_INBOX_PHOTO',
@@ -8914,6 +8950,7 @@
       ctx.wave200Mode = false;
       ctx.nonReusableFbId = null;
       ctx.nonReusableFbIds = null;
+      ctx.photoBindFail = null; // [v1.93.12.31] lượt thử lại Socket: xóa sổ nhớ lỗi bind, cho bind lại từ đầu
     }
     ctx.hasTextMsg = !!(text && String(text).trim().length > 0);
     ctx.deferredToExt = false;
@@ -11337,7 +11374,7 @@
                * Mỗi chat có ảnh phải bind fbId riêng (is_reusable=false) TRƯỚC khi bắn. */
               + (photoUpStats.n
                 ? ' · 📷 bind fbId: ' + photoUpStats.n + ' ca · TB ' + Math.round(photoUpStats.ms / photoUpStats.n)
-                  + 'ms/ca · max ' + photoUpStats.max + 'ms · lỗi ' + photoUpStats.fail
+                  + 'ms/ca · max ' + photoUpStats.max + 'ms · lỗi ' + photoUpStats.fail + (photoUpStats.extSkip ? ' · bỏ-fallback-Ext-chết ' + photoUpStats.extSkip : '') + (photoUpStats.memoHit ? ' · nhớ-lỗi-bind ' + photoUpStats.memoHit : '')
                 : '')
             : '')
           + ' · giữ cổng (bay/retry/ext/api) ' + waveDiag.gateBlockInflight + '/' + waveDiag.gateBlockRetry
@@ -13435,7 +13472,7 @@
      * (dòng dưới). Vấn đề thật của dòng GIỮ SLOT chỉ là ĐƠN VỊ/ĐỌC SAI (ms/chat bị đọc thành
      * tổng, và "n" bị in mà không nói là số lần giữ slot) ⇒ đã sửa bằng nhãn ở phần in, không
      * cần reset thêm. Giữ reset dưới đây cho chắc, không hại gì. */
-    photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0;
+    photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0; photoUpStats.extSkip = 0; photoUpStats.memoHit = 0;
     try { Object.keys(tailSeen).forEach((k) => delete tailSeen[k]); } catch (eTs) { /* ignore */ }
     waveDiag.slotN = 0; waveDiag.slotAcquireMs = 0; waveDiag.slotPrepMs = 0; waveDiag.slotHoldMs = 0;
     extTimeoutStats.timeout = 0; extTimeoutStats.skipped = 0; extTimeoutStats.found = 0;

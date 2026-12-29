@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.34-safe-api-liveclip-fast-quota
+// @version      1.93.12.35-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.34-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.35-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -4824,13 +4824,29 @@
     // (đúng guianh1.har: 2 content_ids → 2 fb_ids trong ~30ms). fbIds của chat này giữ ở
     // ctx.nonReusableFbIds — tách hẳn fbId đơn của đường 1 ảnh bên dưới.
     const _items = normalizePhotoItems(photo);
+    /* [v1.93.12.31] NHỚ LỖI BIND (#100) CHO ĐÚNG CHAT NÀY: chuẩn bị (prepareDirectCtx) bind
+     * fail rồi kênh Socket/Ext lại bind lại đúng conv+ảnh đó thêm lần nữa — vô ích vì (#100)
+     * là phán quyết dứt khoát theo từng hội thoại (FB #100 không tải được ảnh cho người dùng
+     * này; code hiện tại cũng đã coi (#100) là definitive ở isDefinitiveNotSent). Chỉ nhớ
+     * đúng lỗi (#100), giữ 60s — đủ phủ prep->Socket trong cùng một lượt xử lý chat, còn
+     * lượt thử lại sau wave vẫn bind lại từ đầu; forceFresh luôn bỏ qua sổ này. Lỗi mạng /
+     * 5xx / 429 KHÔNG nhớ (retry của uploadPhotoForPageRaw đã lo, kênh sau được thử lại). */
+    const _bindSig = String(pageId || '') + '|' + String(convId || '') + '|'
+      + _items.map((x) => ((x && (x.id || x.url)) || '')).join(',');
+    const _memoHit = (!forceFresh && ctx && ctx.photoBindFail && ctx.photoBindFail.sig === _bindSig
+      && (Date.now() - (ctx.photoBindFail.at || 0)) < 60000) ? ctx.photoBindFail : null;
     if (_items.length > 1) {
       if (!forceFresh && ctx && Array.isArray(ctx.nonReusableFbIds) && ctx.nonReusableFbIds.length >= _items.length) {
         return Promise.resolve({ ok: true, fbId: ctx.nonReusableFbIds[0], fbIds: ctx.nonReusableFbIds.slice() });
       }
+      if (_memoHit) { try { photoUpStats.memoHit++; } catch (eMh) { /* ignore */ } return Promise.resolve({ ok: false, error: _memoHit.error }); }
       return photoUploadLane(() => uploadPhotoForPage(pageId, photo, { reusable: false, convId: convId }))
         .then((up) => {
           if (up && up.ok && up.fbIds && ctx) ctx.nonReusableFbIds = up.fbIds;
+          if (ctx) {
+            if (up && up.ok) ctx.photoBindFail = null;
+            else if (up && /\(#100\)/.test(String(up.error || ''))) ctx.photoBindFail = { sig: _bindSig, error: String(up.error), at: Date.now() };
+          }
           return up;
         })
         .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
@@ -4846,10 +4862,15 @@
         return Promise.resolve({ ok: true, fbId: pooledFbId });
       }
     }
+    if (_memoHit) { try { photoUpStats.memoHit++; } catch (eMh2) { /* ignore */ } return Promise.resolve({ ok: false, error: _memoHit.error }); }
     return photoUploadLane(() => uploadPhotoForPage(pageId, photo, { reusable: false, convId: convId }))
       .then((up) => {
         if (up && up.ok && up.fbId && ctx) {
           ctx.nonReusableFbId = up.fbId;
+        }
+        if (ctx) {
+          if (up && up.ok) ctx.photoBindFail = null;
+          else if (up && /\(#100\)/.test(String(up.error || ''))) ctx.photoBindFail = { sig: _bindSig, error: String(up.error), at: Date.now() };
         }
         return up;
       })
@@ -6121,7 +6142,7 @@
    * chat ⇒ 6 920 lệnh phụ nằm TRONG lúc giữ slot main. Trước bản này KHÔNG có một con số nào
    * về khâu đó trong TỔNG HỢP nên mọi kết luận về tốc độ đều là suy đoán. Nay đo đủ để lần sau
    * trả lời được bằng số: upload chiếm bao nhiêu ms/chat, bao nhiêu ca lỗi. */
-  const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0 };
+  const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0, memoHit: 0 };
   async function uploadPhotoForPage(pageId, photo, opts) {
     const _tUp = Date.now();
     let _up;
@@ -11827,7 +11848,7 @@
      * (dòng dưới). Vấn đề thật của dòng GIỮ SLOT chỉ là ĐƠN VỊ/ĐỌC SAI (ms/chat bị đọc thành
      * tổng, và "n" bị in mà không nói là số lần giữ slot) ⇒ đã sửa bằng nhãn ở phần in, không
      * cần reset thêm. Giữ reset dưới đây cho chắc, không hại gì. */
-    photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0;
+    photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0; photoUpStats.memoHit = 0;
     try { Object.keys(tailSeen).forEach((k) => delete tailSeen[k]); } catch (eTs) { /* ignore */ }
     waveDiag.slotN = 0; waveDiag.slotAcquireMs = 0; waveDiag.slotPrepMs = 0; waveDiag.slotHoldMs = 0;
     extTimeoutStats.timeout = 0; extTimeoutStats.skipped = 0; extTimeoutStats.found = 0;
