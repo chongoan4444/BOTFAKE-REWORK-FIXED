@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.41-safe-api-liveclip-fast-quota
+// @version      1.93.12.42-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.41-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.42-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -1385,7 +1385,7 @@
     const m = String(location.pathname || '').match(/\/(\d{6,})/);
     return m ? m[1] : '';
   }
-  /* [v1.93.12.41] Ô CHỌN THẺ KHI TẢI DANH SÁCH — lấy danh sách thẻ của page hiện tại rồi lọc
+  /* [v1.93.12.42] Ô CHỌN THẺ KHI TẢI DANH SÁCH — lấy danh sách thẻ của page hiện tại rồi lọc
    * NGAY TỪ SERVER bằng đường forceTags sẵn có trong buildListRequest (tags=[id…], mode=OR:
    * server tự trả đúng chat dính thẻ). Nguồn tên thẻ theo thứ tự: Redux của app → settings
    * của page → cache localStorage → id suy từ danh sách đã tải. Không chọn thẻ nào = tải
@@ -1447,7 +1447,7 @@
     // hoặc Redux. Chỉ chạy khi mọi đường trên đều trống.
     let budget = 4000;
     const seen = new Set();
-    const skipKey = /conversation|customer|message|quick|repl/i;
+    const skipKey = /(^pages?$|pagelist|multiplepage|currentpage|selectedpage|conversation|customer|message|quick|repl)/i; // [v1.93.12.42]
     const walk = (v, depth) => {
       if (!v || typeof v !== 'object' || depth > 3 || budget-- <= 0) return null;
       if (seen.has(v)) return null;
@@ -1470,7 +1470,7 @@
   }
   let tagFetchDiag = { source: '', status: 0, tries: [] };
   async function fetchTagOptionsForPage(pageId) {
-    // [v1.93.12.41] ĐƯỜNG CHÍNH: API thẻ của page bằng đúng kiểu header Axios của app (bản .35 gửi
+    // [v1.93.12.42] ĐƯỜNG CHÍNH: API thẻ của page bằng đúng kiểu header Axios của app (bản .35 gửi
     // Accept: application/json thuần → server trả 406). Thử /tags → /settings → Redux; ghi
     // nguồn thắng vào tagFetchDiag để dòng log khi bấm ↻ Thẻ hiện rõ đường nào ăn.
     tagFetchDiag = { source: '', status: 0, tries: [] };
@@ -1497,6 +1497,7 @@
           if (o.length) { tagFetchDiag.source = tr.src; return o; }
           if (pool && typeof pool === 'object' && !Array.isArray(pool)) {
             for (const kk of Object.keys(pool)) {
+              if (/^(pages?|pagelist|multiplepages?|currentpages?|selectedpages?)$/i.test(kk)) continue; // [v1.93.12.42] danh sách PAGE (id+tên) rất dễ nhầm với thẻ — bỏ qua
               const o2 = tagOptionsFromArray(pool[kk], true);
               if (o2.length) { tagFetchDiag.source = tr.src; return o2; }
             }
@@ -13432,7 +13433,7 @@
       }
       // [v1.92.43d] Bấm ⚡ = TẢI MỚI (không cần SHIFT). Không còn nhánh "dùng lại danh sách" ở đây.
       const scanOptsBtn = { full: true, force: true };
-      const pickedTags = scanTagIdsSelected(); // [v1.93.12.41] thẻ chọn ở ô 🏷 phía trên
+      const pickedTags = scanTagIdsSelected(); // [v1.93.12.42] thẻ chọn ở ô 🏷 phía trên
       if (pickedTags.length) {
         scanOptsBtn.forceTags = pickedTags;
         logLine('🏷 Tải danh sách lọc theo ' + pickedTags.length + ' thẻ đã chọn (server lọc sẵn).');
@@ -13440,7 +13441,7 @@
       await scanFullList(scanOptsBtn);
       render();
     });
-    /* [v1.93.12.41] Ô CHỌN THẺ KHI TẢI DANH SÁCH — gắn sau nút ⚡ */
+    /* [v1.93.12.42] Ô CHỌN THẺ KHI TẢI DANH SÁCH — gắn sau nút ⚡ */
     const tagSelEl = root.getElementById('ssb-tag-filter');
     const tagHintEl = root.getElementById('ssb-tag-hint');
     function scanTagIdsSelected() {
