@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.36-safe-api-liveclip-fast-quota
+// @version      1.93.12.37-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.36-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.37-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -9127,6 +9127,45 @@
      *   unavailFast = số ca chốt "khách không nhận được" NGAY trong làn gửi (không vào cổng chờ) */
     tailChats: 0, tailMaxMs: 0, unavailFast: 0,
   };
+  /* [v1.93.12.37] CẦU DAO TƯỜNG REJECT — bằng chứng: lô 19:52 (6.668 chat) giao 0 vì Facebook chặn
+   * gửi toàn cục (socket reject từ frame đầu, API #10/#551 toàn bộ, Ext blocked) sau khi dồn
+   * ~11,5k lệnh trong <1 giờ ở các lượt trước. Dập tiếp chỉ làm block lâu hết nhả.
+   * Cơ chế: đếm DELTA từ đầu lượt (socketAckRejected/apiRejected của sendDiag là số tích lũy
+   * cả phiên — phải trừ mốc chụp lúc arm). Nếu ≥250 ca kết luận mà giao đúng 0 và cả hai kênh
+   * socket+API đều từ chối hàng loạt ⇒ coi là tường: dừng nạp chat mới (stopRequested như bấm
+   * Dừng tay — mọi đường chốt cũ giữ nguyên), phần CHƯA gửi không vào sổ lỗi nào.
+   * Lượt khoẻ không bao giờ chạm: chỉ cần 1 ca giao trong 250 ca đầu là điều kiện vỡ.
+   * Lượt nhỏ (<400 chat) không áp — tự chạy hết nhanh hơn cả chu kỳ kiểm. */
+  const wallGuard = { triggered: false, armRunSeq: -1, snapSockRej: 0, snapApiRej: 0, atTrip: null };
+  function wallGuardDecision(st) {
+    return !!(st && st.delivered === 0 && st.concluded >= 250 && st.sockRej >= 120 && st.apiRej >= 80);
+  }
+  function wallGuardTripCheck(totalChats) {
+    try {
+      if (wallGuard.triggered || state.stopRequested) return false;
+      if (wallGuard.armRunSeq !== runSeq) {
+        wallGuard.armRunSeq = runSeq;
+        wallGuard.snapSockRej = sendDiag.socketAckRejected || 0;
+        wallGuard.snapApiRej = sendDiag.apiRejected || 0;
+      }
+      if (!(totalChats >= 400)) return false;
+      const dOk = (summaryCounters.okApi || 0) + (summaryCounters.okExt || 0) + (summaryCounters.okSocket || 0);
+      const dSock = Math.max(0, (sendDiag.socketAckRejected || 0) - wallGuard.snapSockRej);
+      const dApi = Math.max(0, (sendDiag.apiRejected || 0) - wallGuard.snapApiRej);
+      const concluded = dOk + dSock + dApi;
+      if (!wallGuardDecision({ concluded, delivered: dOk, sockRej: dSock, apiRej: dApi })) return false;
+      wallGuard.triggered = true;
+      wallGuard.atTrip = { concluded, delivered: dOk, sockRej: dSock, apiRej: dApi, total: totalChats };
+      logLine('🔴 TƯỜNG REJECT — Facebook đang chặn gửi toàn cục cho lượt này (socket từ chối ' + dSock
+        + ' · API từ chối ' + dApi + ' · giao thành công ' + dOk + ' sau ' + concluded + ' ca kết luận). '
+        + 'DỪNG nạp thêm chat mới để không đốt thêm lệnh vào tường — phần chat chưa gửi sẽ không bị tính lỗi. '
+        + 'Nghỉ một lúc rồi gửi lại.');
+      state.stopRequested = true;
+      try { fireStopSignal(); } catch (eFs) { /* ignore */ }
+      return true;
+    } catch (eWg) { return false; }
+  }
+
   const waveDiag = {
     waveSize: 0, configuredGapMs: 0, quickEnabled: false, plannedWaves: 0, wavesStarted: 0,
     startedAt: 0, firstFireAt: 0,     // [W125] mốc bấm gửi / mốc lệnh ĐẦU TIÊN rời máy
@@ -9831,7 +9870,7 @@
     if (done) {
       if (!batchStats.finalLogged) {
         batchStats.finalLogged = true;
-        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel + (sendDiag.fbDirectOk ? ' · 🚀 FB-direct thay Ext quá tải: giao ' + sendDiag.fbDirectOk + '/' + (sendDiag.fbDirectTry || sendDiag.fbDirectOk) + ' ca' : ''));
+        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel + (sendDiag.fbDirectOk ? ' · 🚀 FB-direct thay Ext quá tải: giao ' + sendDiag.fbDirectOk + '/' + (sendDiag.fbDirectTry || sendDiag.fbDirectOk) + ' ca' : '') + (wallGuard.triggered ? ' · 🔴 TƯỜNG REJECT: dừng sớm sau ~' + wallGuard.atTrip.concluded + ' ca kết luận (giao ' + wallGuard.atTrip.delivered + ') — ~' + Math.max(0, c.total - wallGuard.atTrip.concluded) + ' chat chưa gửi, không tính lỗi; nghỉ rồi gửi lại' : ''));
       }
       markSendIdleIfSettled();
     }
@@ -11898,6 +11937,10 @@
     summaryCounters.fail = 0;
     summaryCounters.unsure = 0;
     summaryCounters.skipLate = 0;
+    wallGuard.triggered = false; wallGuard.armRunSeq = runSeq; // [v1.93.12.37] cầu dao tường reject: chụp mốc đầu lượt
+    wallGuard.snapSockRej = sendDiag.socketAckRejected || 0;
+    wallGuard.snapApiRej = sendDiag.apiRejected || 0;
+    wallGuard.atTrip = null;
     summaryCounters.unconfirmed = 0;
     summaryCounters.missed = 0;
     batchStats.finalSettled = false; // [v1.93.12.8] cờ in CHỐT CUỐI của lượt này
@@ -12250,6 +12293,7 @@
           const slice = g.list.slice(i, i + WAVE_SIZE);
           const cap = computeMainSlotCap(WAVE_MAIN_TOTAL_CAP).cap;
           await runPool(slice, async c => {
+            wallGuardTripCheck(totalAll); // [v1.93.12.37] tường reject ⇒ dừng nạp lượt mới (đặt stopRequested cho cả vòng)
             if (ownerRun !== runSeq || state.stopRequested) return;
             try { return await sendOneAndLog(c, g.text, { wave200Mode: true }); }
             catch (e) { return settleInternalError(c, e); }
