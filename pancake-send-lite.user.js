@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.35-safe-api-liveclip-fast-quota
+// @version      1.93.12.36-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.35-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.36-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5635,6 +5635,59 @@
   }
 
   // Gửi qua extension Pancake (đường app dùng khi API bị "(#10)" — executeByExtOnce, type REPLY_INBOX_PHOTO)
+  /* [v1.93.12.36] FB-DIRECT THAY THẾ khi bộ ngắt Ext chặn lệnh CHƯA bắn (chưa hề gửi):
+   * gọi kênh gửi thẳng business.facebook.com/messaging/send/ qua companion userscript
+   * "BOTFAKE FB-DIRECT BRIDGE" phơi ra window.__botfakeFbDirect (GM_xmlhttpRequest phía
+   * sandbox — script chính @grant none không bắn cross-origin tự đọc kết quả được).
+   * Chỉ áp khi đủ cả: text-only (chưa làm ảnh), có global_id THẬT, bridge đã cài.
+   * Bridge vắng/lỗi nội bộ ⇒ null ⇒ rơi về đường cũ (bỏ qua Ext), không đổi hành vi.
+   * FB trả lỗi dứt khoát ⇒ tính như Ext đã thử 1 lần (bu đi kênh kế ngay).
+   * Bridge timeout ⇒ "không rõ" như Ext timeout (kiểm chứng lịch sử nền, cấm bắn thêm). */
+  async function tryFbDirectSubstitute(conv, text, photo, ctx, ownLock) {
+    try {
+      if (photo || !text || !String(text).trim()) return null;
+      const gid = ctx && ctx.gid;
+      if (!gid || (ctx && ctx.gidFromPsid)) return null;
+      const bridge = window.__botfakeFbDirect;
+      if (!bridge || typeof bridge.send !== 'function') return null;
+      const pageId = (conv && (conv.pageId || String(conv.id).split('_')[0])) || '';
+      if (!pageId) return null;
+      sendDiag.fbDirectTry = (sendDiag.fbDirectTry || 0) + 1;
+      const t0 = Date.now();
+      let r = null;
+      try { r = await bridge.send({ pageId: String(pageId), gid: String(gid), text: String(text) }); }
+      catch (eB) { return null; }
+      const lat = Date.now() - t0;
+      if (r && r.ok) {
+        sendDiag.fbDirectOk = (sendDiag.fbDirectOk || 0) + 1;
+        try {
+          extSendCtl.lastOutcomeOk = true;
+          noteExtSendOutcome('responded', null, lat);
+        } catch (eN) { /* ignore */ }
+        return { ok: true, sent: true, sendBy: 'ext', fbDirect: true, id: r.messageId || '' };
+      }
+      if (r && r.definitive) {
+        const errTxt = 'FB-direct: ' + (r.error || 'FB từ chối');
+        try {
+          extSendCtl.lastOutcomeOk = false;
+          noteExtSendOutcome('responded', null, lat);
+        } catch (eN2) { /* ignore */ }
+        if (/1545041|không có mặt|isn't available/i.test(String(r.error || ''))) {
+          try { noteFbRejected(conv.id, 'FB-direct trả 1545041 = FB từ chối nhận tin'); } catch (eFb) { /* ignore */ }
+          return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbDirect: true, error: errTxt };
+        }
+        return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: errTxt };
+      }
+      try {
+        extSendCtl.lastOutcomeOk = false;
+        noteExtSendOutcome('timeout', null, lat);
+      } catch (eN3) { /* ignore */ }
+      try { extTimeoutStats.timeout++; } catch (eT) { /* ignore */ }
+      if (!ownLock) { try { scheduleExtTimeoutVerify(conv, text, photo, t0); } catch (eV) { /* ignore */ } }
+      return { ok: false, sent: 'maybe', fbDirect: true, error: 'FB-direct không phản hồi — không gửi thêm để tránh trùng' };
+    } catch (e) { return null; }
+  }
+
   async function sendViaExtension(conv, text, photo, ctx) {
     ctx = ctx || {};
     if (conv.type === 'comment') return sendCommentViaExtension(conv, text, photo, ctx); // chat bình luận → SEND_COMMENT
@@ -5656,6 +5709,8 @@
     // đầu, khỏi tốn khâu chuẩn bị/upload rồi lại xếp hàng chờ vô ích. Chat này
     // chưa hề bắn lệnh Ext nào nên chuyển Socket/API là an toàn, không trùng.
     if (isExtBreakerOpen()) {
+      const fbRes0 = await tryFbDirectSubstitute(conv, text, photo, ctx, false); // [v1.93.12.36] Ext chưa bắn byte nào ⇒ FB-direct thử thay 1 lần
+      if (fbRes0) return fbRes0;
       extTimeoutStats.skipped++;
       sendDiag.extOverloadSkips++; // [v1.92.40] đếm đúng chỗ (trước đây chỉ khai báo, không ai tăng)
       // [v1.92.40] Ghi dấu lên chat: nó CHƯA hề được gửi qua Ext, chỉ bị bộ ngắt chặn. Nếu không
@@ -5763,7 +5818,9 @@
         if (_act > (extSendCtl.peakActive || 0)) extSendCtl.peakActive = _act;
       } catch (ePk) { /* ignore */ }
       if (!extSendPermit) {
+        const fbRes1 = state.stopRequested ? null : await tryFbDirectSubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.36] Ext chưa bắn (permit null) ⇒ FB-direct thử thay 1 lần
         if (!ownLock) releaseOutbound(conv.id);
+        if (fbRes1) return fbRes1;
         if (state.stopRequested) return { ok: false, sent: false, error: 'Đã dừng' };
         extTimeoutStats.skipped++;
         return {
@@ -5805,8 +5862,10 @@
         return sendExtWithLateWatch(adapter, payload, conv, { softMs: extTimeoutMs(), startedAt: extSendStartedAt });
       });
       if (res && res.extBreakerSkipped) {
+        const fbRes2 = state.stopRequested ? null : await tryFbDirectSubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.36] lệnh bị hủy trước khi bắn ⇒ FB-direct thử thay 1 lần
         releaseExtSendPermit(extSendPermit);
         if (!ownLock) releaseOutbound(conv.id);
+        if (fbRes2) return fbRes2;
         extTimeoutStats.skipped++;
         return {
           ok: false, sent: false, skipExt: true, extBreakerOpen: true,
@@ -7682,7 +7741,21 @@
   async function acquireExtSendPermit() {
     while (!state.stopRequested) {
       const now = Date.now();
-      if (isExtRunDead()) return null;   // [v1.93.12.11] Ext chết cả lô ⇒ khỏi chờ
+      if (isExtRunDead()) {
+        /* [v1.93.12.36] Chết-cả-lô KHÔNG chốt cứng cả lượt: bản cũ trả null mãi mãi
+         * (latSamples chỉ mọc khi có ca Ext thành công — mà không ca nào được bắn nữa
+         * nên không bao giờ hồi). Cold-start: đỉnh in-flight chạm 64 trước khi ca thành
+         * công đầu tiên kịp về ⇒ cả lượt mất Ext (log 18:20: 6.438 chat, bỏ qua Ext
+         * 6.126 lần, giao 0). Nay: mỗi 15 s cho đúng 1 lệnh thăm dò xuyên qua; lệnh
+         * khác vẫn bỏ qua ngay như cũ. Probe thành công ⇒ latSamples có mẫu ⇒ hết chết. */
+        const _nowDead = Date.now();
+        if (_nowDead < (extSendCtl.deadUntil || 0)) return null;
+        if (extSendCtl.probeInFlight) return null;
+        extSendCtl.probeInFlight = true;
+        extSendCtl.probeToken++;
+        extSendCtl.deadUntil = _nowDead + 15000;
+        return { probe: true, token: extSendCtl.probeToken };
+      }
       if (now < extSendCtl.openUntil) return null; // đang nghỉ hồi sức — bỏ qua Ext ngay
       if (extSendCtl.probeInFlight) { await sleepUntil(Date.now() + 10000, 'ext-probe'); continue; } // [v1.92.9] thức NGAY khi lệnh thăm dò có kết quả
       if (extSendCtl.openUntil) {
@@ -9758,7 +9831,7 @@
     if (done) {
       if (!batchStats.finalLogged) {
         batchStats.finalLogged = true;
-        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel);
+        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel + (sendDiag.fbDirectOk ? ' · 🚀 FB-direct thay Ext quá tải: giao ' + sendDiag.fbDirectOk + '/' + (sendDiag.fbDirectTry || sendDiag.fbDirectOk) + ' ca' : ''));
       }
       markSendIdleIfSettled();
     }
