@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.36-safe-api-liveclip-fast-quota
+// @version      1.93.12.37-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -10098,6 +10098,18 @@
         const ordered = (remaining.length > 1)
           ? pickBestDirectOrder(conv, pid, buCtx, remaining)
           : remaining.slice();
+        /* [v1.93.12.37] THEO ĐÚNG QUY TRÌNH GỬI TAY CỦA APP: API đã từ chối (#551) thì
+         * canFallbackToExt khớp "(#551...)" ⇒ Extension là kênh KẾ TIẾP, Socket đứng sau.
+         * Bằng chứng: HAR 2912-5 (app tự gửi: API fail 12/12 → fill_admin_name OK 9 ca =
+         * onSuccess của ext/socket) + network-log13 (Ext thẳng Facebook 10/10 có message_id).
+         * Trước đây pickBestDirectOrder xếp Socket trước khi có gid sẵn ⇒ Socket cũng bị
+         * 1545041 ⇒ chuỗi bù cắt ❌ mà Extension chưa từng được thử. Nay chỉ đổi THỨ TỰ trong
+         * chuỗi bù của ca api-#551: Extension chưa thử lên đầu; mỗi kênh vẫn đúng 1 lần. */
+        if (buCtx && buCtx.apiRejected551 && ordered.indexOf('ext') > 0
+            && triedCh.indexOf('ext') < 0 && done.indexOf('ext') < 0) {
+          ordered.splice(ordered.indexOf('ext'), 1);
+          ordered.unshift('ext');
+        }
         const ch = ordered.find((c) => triedCh.indexOf(c) < 0 && done.indexOf(c) < 0) || remaining[0];
         done.push(ch);
         const r = (ch === 'ext')
@@ -10116,7 +10128,12 @@
         }
         const ch = out.ch;
         const r = out.r;
-        const hasMoreAfterSocket = (ch === 'socket') && !isApi551 && remaining.some((c) => c !== 'socket' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0);
+        /* [v1.93.12.37] Socket bị từ chối KHÔNG cắt chuỗi bù khi còn kênh chưa thử — kể cả ca
+         * gốc API #551. App gửi tay vẫn thử Extension sau khi một kênh bị FB từ chối;
+         * điều kiện !isApi551 cũ chốt ❌ ngay tại Socket dù Extension chưa bắn lần nào
+         * (HAR 2912-4/5 + network-log13: API 551 toàn bộ, Ext thẳng FB 10/10). Mỗi kênh
+         * vẫn đúng 1 lần nhờ buRetryDone nên không lặp lệnh gửi. */
+        const hasMoreAfterSocket = (ch === 'socket') && remaining.some((c) => c !== 'socket' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0);
         if (r && r.ok) {
           markDelivered(conv.id, ch);
           postSendSideEffects(conv);
@@ -12172,6 +12189,24 @@
         unsure++;
         trackStatus(c.id, 'uncertain', ownerRun);
         logFailGrouped(c.name || c.id, (r && r.error || 'Không có xác nhận rõ') + ' — không tự gửi lại', '⚠', c.id);
+      } else if (!photo && c.type !== 'comment' && r && r.sent === false && r.code != null
+          && isDefinitiveNotSent(r.error || '')) {
+        /* [v1.93.12.37] THEO ĐÚNG QUY TRÌNH GỬI TAY: API từ chối dứt khoát (#551/#10/1545012/#100)
+         * KHÔNG chốt ❌ luôn — app rơi xuống Extension (canFallbackToExt khớp "(#551...)") rồi
+         * Socket, API cuối cùng. HAR 2912-5: app tự gửi cũng fail API 12/12 (#551) nhưng
+         * fill_admin_name OK 9 ca ngay sau đó; network-log13: Ext thẳng FB 10/10. Trước đây
+         * nhánh này chốt ❌ tức thì (fireApiAndWatch có chuỗi bù nhưng không còn caller ở
+         * bản lite) ⇒ bot trượt #551 toàn bộ. Nay nối đúng chuỗi bù sẵn có: server đã nói rõ
+         * CHƯA gửi tin nào ⇒ definitiveRejectIds để cổng proof bỏ qua 14s như fireApiAndWatch,
+         * mỗi kênh đúng 1 lần, phán quyết cuối vẫn do chuỗi bù chốt. Chỉ áp cho TEXT inbox —
+         * đường ảnh/comment giữ nguyên cách chốt cũ của bản lite. */
+        if (r.windowClosed) windowBlocked++;
+        if (isWindowClosedError(r.error || '')) definitiveRejectIds[c.id] = true;
+        unsure++;
+        trackStatus(c.id, 'uncertain', ownerRun);
+        logFailGrouped(c.name || c.id, 'API từ chối (' + clip(r.error || 'không rõ', 90) + ') — đang bù như gửi tay (Ext→Socket)', '⏳', c.id);
+        scheduleBuRetry(c, gtext, null, c.name || c.id, 'API từ chối (' + clip(r.error || 'không rõ', 90) + ')', ['api'],
+          { ambiguous: true, via: 'api', sentAt: Date.now() });
       } else {
         fail++;
         if (r.windowClosed) windowBlocked++;
