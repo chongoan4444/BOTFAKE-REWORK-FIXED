@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.37-safe-api-liveclip-fast-quota
+// @version      1.93.12.38-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.36-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.38-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -3923,8 +3923,18 @@
     const serverSaysNoGid = !!(ctx && (ctx.httpState === 'ok-no-gid' || ctx.gidDiscoveryState === 'server-no-gid'));
     const shortNoGidWait = !!(isLargeBatch && serverSaysNoGid && GID_NOGID_SHORT_WAIT_MS > 0);
     if (shortNoGidWait) gidStats.shortNoGidWait++;
-    const extWaitMs = shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : 10000;
-    const wsWaitMs = hasExtFinder ? extWaitMs : (shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : 6000);
+    /* [v1.93.12.34] "Chờ ngắn" (server nói không có gid) CHỈ cắt nhánh WebSocket — KHÔNG cắt
+     * thời gian cho Ext finder. Bằng chứng từ extension 0.5.64 (background.js): sendInbox tự
+     * phân giải globalUserId ngay lúc gửi khi payload thiếu ("if facebook && !globalUserId →
+     * getGlobalUserId({pageId,threadId,threadKey,...})") ⇒ bắn thread-only là đường cứu THẬT.
+     * Nhưng finder của nó chạy GraphQL live (thường >1,5s một cuộc gọi khi phải preload
+     * doc_id/quét threadlist) ⇒ cắt còn 1,5s = finder chưa kịp trả lời đã bị chốt null, rồi
+     * cổng no-gid bản cũ lại chặn luôn lệnh gửi thread-only ⇒ ca trôi xuống API cuối và chết
+     * (HAR `send 1234` 14:36: 192/192 lệnh API bị từ chối #10/#551, 0 tin đi). WebSocket vẫn
+     * chờ ngắn 1,5s như cũ; race dùng firstNonNull nên WS trả null sớm không kết thúc lượt dò
+     * khi nhánh Ext còn đang chạy. */
+    const extWaitMs = shortNoGidWait ? 6000 : 10000;
+    const wsWaitMs = shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : (hasExtFinder ? extWaitMs : 6000);
     const extStartDelayMs = discoveryPass === 2 ? 0 : 80;
     const raceTasks = [];
 
@@ -4256,11 +4266,14 @@
       const httpOkNoGid = !!((ctx.httpState === 'ok-no-gid' || ctx.gidDiscoveryState === 'server-no-gid')
         || (ccEntry && ccEntry.fetched && !ccEntry.gid));
       const batchSettled = !!(pageId && !batchGidPromises[pageId]);
-      // [v1.92.35] `|| shortNoGidWait`: khi ta CHỦ ĐỘNG rút ngắn thời gian dò (server đã trả lời
-      // "không có gid"), thì không đòi thêm bằng chứng "Ext cũng trả lời không có gid" — chính ta
-      // đã không cho Ext đủ thời gian trả lời. Giữ nguyên hệ quả đã đo ở lô 14:28: nhóm này KHÔNG
-      // gửi Ext thread-only (vô ích, chỉ trả 1545041) mà đi thẳng làn API.
-      if (isLargeBatch && httpOkNoGid && batchSettled && (extFinderRespondedNoGid || shortNoGidWait)) {
+      // [v1.93.12.34] BỎ nhánh `|| shortNoGidWait` của bản cũ [v1.92.35]: nó đóng cổng ngay cả
+      // khi Extension CHƯA HỀ được cho cơ hội trả lời (bản cũ cắt finder còn 1,5s, trong khi
+      // finder chạy GraphQL live cần lâu hơn nhiều) ⇒ lệnh gửi Ext thread-only bị chặn oan, ca
+      // trôi xuống API cuối rồi chết hàng loạt (HAR `send 1234`: 192/192 API bị từ chối, 0 tin
+      // đi — trong khi extension tự phân giải gid lúc gửi, xem sendInbox trong background.js).
+      // Cổng giờ CHỈ đóng khi Extension THẬT SỰ đã trả lời mà không có gid
+      // (extFinderRespondedNoGid) — đúng điều kiện "đủ bằng chứng" ghi ở chú thích trên.
+      if (isLargeBatch && httpOkNoGid && batchSettled && extFinderRespondedNoGid) {
         ctx.noGidConfirmedByExt = true;
         ctx.gidGateSkipExt = true;
         ctx.gidDiscoveryState = 'ext-responded-no-gid';
@@ -8774,7 +8787,13 @@
       pageId: pageId,
       // Khớp payload app (@897543): app luôn kèm timeRangeMin. Gửi 0 = lấy mọi mốc.
       timeRangeMin: 0,
-    }, { timeout: 2000 }).then((res) => {
+      /* [v1.93.12.34] 2s→30s (khớp timeout mặc định của ExtensionAdapter trong _app cho lệnh
+       * này): phía extension, BATCH quét threadlist tối đa 250 thread (mặc định Al=250, trang
+       * 50) bằng các cuộc gọi GraphQL TUẦN TỰ — 2s không đủ ngay cả khi khỏe, nên batch luôn
+       * lỗi/thiếu (log 14:35: "batch nạp 0/0 mapping (lỗi 1)") và cache gid không bao giờ được
+       * nạp. Lệnh này chỉ ĐỌC và mỗi page chỉ chạy 1 lần/phiên ⇒ nới thời gian chờ không thể
+       * sinh tin trùng, chỉ đổi "lỗi 1" thành mapping thật. */
+    }, { timeout: 30000 }).then((res) => {
       delete batchGidPromises[pageId];
       const list = res && res.success && res.data && res.data.threadsWithGlobalId;
       /* ═══ [v1.93.6] ĐỪNG ĐÁNH DẤU "ĐÃ NẠP" KHI CHƯA NẠP ĐƯỢC GÌ ═══
