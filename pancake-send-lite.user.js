@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.35-safe-api-liveclip-fast-quota
+// @version      1.93.12.36-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.35-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.36-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6143,6 +6143,56 @@
    * về khâu đó trong TỔNG HỢP nên mọi kết luận về tốc độ đều là suy đoán. Nay đo đủ để lần sau
    * trả lời được bằng số: upload chiếm bao nhiêu ms/chat, bao nhiêu ca lỗi. */
   const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0, memoHit: 0 };
+  /* [v1.93.12.32] TRẦN ĐỒNG THỜI BIND THÍCH ỨNG (photoUploadLane) — đo từ HAR "send pt 2912 1"
+   * (33,5s, 600 bind content_ids): nhịp khởi phát ≤40 bind/s ⇒ p50 36–56ms, chậm>2s chỉ 6–9%;
+   * ≥60/s ⇒ p50 274ms, chậm>2s 30%, in-flight leo tới 88/96 slot rồi có bind treo tới hạn
+   * 20s — slot bị giữ bởi các bind đang xếp hàng phía server (wait p50 ~5s trong khi blocked
+   * phía trình duyệt chỉ ~15ms). Server không chậm sẵn: ở nhịp thấp nó trả lời 20–40ms.
+   * Trần tĩnh 96 cho phép dội tới 88 bind đồng thời ⇒ tự gây nghẽn rồi tự tịt theo đợt
+   * ("lúc nhanh lúc chậm"). Nay trần khởi điểm 32/lượt, đo p90 của 32 bind hoàn thành gần
+   * nhất: >2500ms thì giảm ×0,7 (sàn 8), <600ms thì tăng +4 (trần 96 = PHOTO_UPLOAD_PARALLEL).
+   * Giảm tối đa 1 lần/500ms, tăng tối đa 1 lần/1s (xem noteBindLaneDuration), reset đầu mỗi lượt. Đường khỏe không bị bóp (bind ~50ms ⇒
+   * trần tự nới về 96); bind theo urls ~1,3s nằm giữa hai ngưỡng nên trần giữ nguyên.
+   * Không đổi phán quyết gửi nào — chỉ đổi số bind đang bay đồng thời. */
+  const BIND_LANE_MIN = 8;
+  const BIND_LANE_MAX = 96;
+  const BIND_LANE_START = 32;
+  const bindLaneCtl = { ring: [], lastAdjAt: 0, peak: BIND_LANE_START, adjDown: 0, adjUp: 0 };
+  function noteBindLaneDuration(dms) {
+    try {
+      const c = bindLaneCtl;
+      c.ring.push(dms);
+      if (c.ring.length > 32) c.ring.shift();
+      if (c.ring.length < 16) return;
+      const now = Date.now();
+      const sorted = c.ring.slice().sort((a, b) => a - b);
+      const p90 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
+      const isBad = p90 > 2500;
+      const isGood = p90 < 600;
+      if (!isBad && !isGood) return;
+      /* [v1.93.12.32] Giảm nhanh (500ms) nhưng tăng chậm (1s) và chỉ tăng khi cửa sổ đủ 32 mẫu và làn chưa bão hoà:
+       * bind chậm hoàn thành MUỘN nên đầu đợt sổ toàn mẫu nhanh — tăng vội sẽ mở lại 96 trước
+       * khi đuôi chậm kịp về, đúng hình dạng dội 88 đồng thời của HAR. */
+      if (now - c.lastAdjAt < (isBad ? 500 : 1000)) return;
+      if (!photoUploadLane || typeof photoUploadLane.getLimit !== 'function' || typeof photoUploadLane.setLimit !== 'function') return;
+      const lim = photoUploadLane.getLimit();
+      let nl = lim;
+      if (isBad && lim > BIND_LANE_MIN) { nl = Math.max(BIND_LANE_MIN, Math.floor(lim * 0.7)); c.adjDown++; }
+      else if (isGood && lim < BIND_LANE_MAX && c.ring.length >= 32) { // chỉ tăng khi cửa sổ đủ 32 mẫu — tránh mẫu lệch đầu đợt
+        if (typeof photoUploadLane.activeCount === 'function' && photoUploadLane.activeCount() >= lim) return;
+        nl = Math.min(BIND_LANE_MAX, lim + 4); c.adjUp++;
+      }
+      if (nl === lim) return;
+      photoUploadLane.setLimit(nl);
+      c.lastAdjAt = now;
+      if (nl > c.peak) c.peak = nl;
+    } catch (eBl) { /* ignore */ }
+  }
+  function resetBindLaneCtl() {
+    const c = bindLaneCtl;
+    c.ring.length = 0; c.lastAdjAt = 0; c.peak = BIND_LANE_START; c.adjDown = 0; c.adjUp = 0;
+    try { if (photoUploadLane && typeof photoUploadLane.setLimit === 'function') photoUploadLane.setLimit(BIND_LANE_START); } catch (eBl2) { /* ignore */ }
+  }
   async function uploadPhotoForPage(pageId, photo, opts) {
     const _tUp = Date.now();
     let _up;
@@ -6153,6 +6203,7 @@
       photoUpStats.n++; photoUpStats.ms += d;
       if (d > photoUpStats.max) photoUpStats.max = d;
       if (!(_up && _up.ok)) photoUpStats.fail++;
+      noteBindLaneDuration(d); // [v1.93.12.32] nuôi bộ điều khiển trần đồng thời bind (đo thời gian server, không gồm chờ lane)
     } catch (eSt) { /* ignore */ }
     return _up;
   }
@@ -6367,7 +6418,7 @@
   const CTX_FETCH_INITIAL = 4;
   const CTX_FETCH_MIN = 1;
   const CTX_FETCH_MAX = 8;
-  const PHOTO_UPLOAD_PARALLEL = 2;
+  const PHOTO_UPLOAD_PARALLEL = 96; // [v1.93.12.32] đồng bộ lite1: trước đây 2 (lệch chú thích "(96 luồng)" trong file và làm bind dồn sau đuôi chậm); trần thật do bindLaneCtl thích ứng 8..96 khởi điểm 32/lượt
   // Ext finder là đường ĐẮT nhất (đi qua Extension) nhưng cũng là đường duy nhất biết
   // {threadId → globalId} khi HTTP/WS không có. 12 → 20 làn khởi điểm, trần 24 → 32.
   const GID_EXT_INITIAL = 20;
@@ -11849,6 +11900,7 @@
      * tổng, và "n" bị in mà không nói là số lần giữ slot) ⇒ đã sửa bằng nhãn ở phần in, không
      * cần reset thêm. Giữ reset dưới đây cho chắc, không hại gì. */
     photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0; photoUpStats.memoHit = 0;
+    try { resetBindLaneCtl(); } catch (eBlR) { /* ignore */ } // [v1.93.12.32] trần bind về 32 đầu lượt
     try { Object.keys(tailSeen).forEach((k) => delete tailSeen[k]); } catch (eTs) { /* ignore */ }
     waveDiag.slotN = 0; waveDiag.slotAcquireMs = 0; waveDiag.slotPrepMs = 0; waveDiag.slotHoldMs = 0;
     extTimeoutStats.timeout = 0; extTimeoutStats.skipped = 0; extTimeoutStats.found = 0;

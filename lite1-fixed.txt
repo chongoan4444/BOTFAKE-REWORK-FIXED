@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.31-w200.127-nolock-quota
+// @version      1.93.12.32-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.31-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.32-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6919,6 +6919,56 @@
    * về khâu đó trong TỔNG HỢP nên mọi kết luận về tốc độ đều là suy đoán. Nay đo đủ để lần sau
    * trả lời được bằng số: upload chiếm bao nhiêu ms/chat, bao nhiêu ca lỗi. */
   const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0, extSkip: 0, memoHit: 0 };
+  /* [v1.93.12.32] TRẦN ĐỒNG THỜI BIND THÍCH ỨNG (photoUploadLane) — đo từ HAR "send pt 2912 1"
+   * (33,5s, 600 bind content_ids): nhịp khởi phát ≤40 bind/s ⇒ p50 36–56ms, chậm>2s chỉ 6–9%;
+   * ≥60/s ⇒ p50 274ms, chậm>2s 30%, in-flight leo tới 88/96 slot rồi có bind treo tới hạn
+   * 20s — slot bị giữ bởi các bind đang xếp hàng phía server (wait p50 ~5s trong khi blocked
+   * phía trình duyệt chỉ ~15ms). Server không chậm sẵn: ở nhịp thấp nó trả lời 20–40ms.
+   * Trần tĩnh 96 cho phép dội tới 88 bind đồng thời ⇒ tự gây nghẽn rồi tự tịt theo đợt
+   * ("lúc nhanh lúc chậm"). Nay trần khởi điểm 32/lượt, đo p90 của 32 bind hoàn thành gần
+   * nhất: >2500ms thì giảm ×0,7 (sàn 8), <600ms thì tăng +4 (trần 96 = PHOTO_UPLOAD_PARALLEL).
+   * Giảm tối đa 1 lần/500ms, tăng tối đa 1 lần/1s (xem noteBindLaneDuration), reset đầu mỗi lượt. Đường khỏe không bị bóp (bind ~50ms ⇒
+   * trần tự nới về 96); bind theo urls ~1,3s nằm giữa hai ngưỡng nên trần giữ nguyên.
+   * Không đổi phán quyết gửi nào — chỉ đổi số bind đang bay đồng thời. */
+  const BIND_LANE_MIN = 8;
+  const BIND_LANE_MAX = 96;
+  const BIND_LANE_START = 32;
+  const bindLaneCtl = { ring: [], lastAdjAt: 0, peak: BIND_LANE_START, adjDown: 0, adjUp: 0 };
+  function noteBindLaneDuration(dms) {
+    try {
+      const c = bindLaneCtl;
+      c.ring.push(dms);
+      if (c.ring.length > 32) c.ring.shift();
+      if (c.ring.length < 16) return;
+      const now = Date.now();
+      const sorted = c.ring.slice().sort((a, b) => a - b);
+      const p90 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
+      const isBad = p90 > 2500;
+      const isGood = p90 < 600;
+      if (!isBad && !isGood) return;
+      /* [v1.93.12.32] Giảm nhanh (500ms) nhưng tăng chậm (1s) và chỉ tăng khi cửa sổ đủ 32 mẫu và làn chưa bão hoà:
+       * bind chậm hoàn thành MUỘN nên đầu đợt sổ toàn mẫu nhanh — tăng vội sẽ mở lại 96 trước
+       * khi đuôi chậm kịp về, đúng hình dạng dội 88 đồng thời của HAR. */
+      if (now - c.lastAdjAt < (isBad ? 500 : 1000)) return;
+      if (!photoUploadLane || typeof photoUploadLane.getLimit !== 'function' || typeof photoUploadLane.setLimit !== 'function') return;
+      const lim = photoUploadLane.getLimit();
+      let nl = lim;
+      if (isBad && lim > BIND_LANE_MIN) { nl = Math.max(BIND_LANE_MIN, Math.floor(lim * 0.7)); c.adjDown++; }
+      else if (isGood && lim < BIND_LANE_MAX && c.ring.length >= 32) { // chỉ tăng khi cửa sổ đủ 32 mẫu — tránh mẫu lệch đầu đợt
+        if (typeof photoUploadLane.activeCount === 'function' && photoUploadLane.activeCount() >= lim) return;
+        nl = Math.min(BIND_LANE_MAX, lim + 4); c.adjUp++;
+      }
+      if (nl === lim) return;
+      photoUploadLane.setLimit(nl);
+      c.lastAdjAt = now;
+      if (nl > c.peak) c.peak = nl;
+    } catch (eBl) { /* ignore */ }
+  }
+  function resetBindLaneCtl() {
+    const c = bindLaneCtl;
+    c.ring.length = 0; c.lastAdjAt = 0; c.peak = BIND_LANE_START; c.adjDown = 0; c.adjUp = 0;
+    try { if (photoUploadLane && typeof photoUploadLane.setLimit === 'function') photoUploadLane.setLimit(BIND_LANE_START); } catch (eBl2) { /* ignore */ }
+  }
   async function uploadPhotoForPage(pageId, photo, opts) {
     const _tUp = Date.now();
     let _up;
@@ -6929,6 +6979,7 @@
       photoUpStats.n++; photoUpStats.ms += d;
       if (d > photoUpStats.max) photoUpStats.max = d;
       if (!(_up && _up.ok)) photoUpStats.fail++;
+      noteBindLaneDuration(d); // [v1.93.12.32] nuôi bộ điều khiển trần đồng thời bind (đo thời gian server, không gồm chờ lane)
     } catch (eSt) { /* ignore */ }
     return _up;
   }
@@ -11374,7 +11425,7 @@
                * Mỗi chat có ảnh phải bind fbId riêng (is_reusable=false) TRƯỚC khi bắn. */
               + (photoUpStats.n
                 ? ' · 📷 bind fbId: ' + photoUpStats.n + ' ca · TB ' + Math.round(photoUpStats.ms / photoUpStats.n)
-                  + 'ms/ca · max ' + photoUpStats.max + 'ms · lỗi ' + photoUpStats.fail + (photoUpStats.extSkip ? ' · bỏ-fallback-Ext-chết ' + photoUpStats.extSkip : '') + (photoUpStats.memoHit ? ' · nhớ-lỗi-bind ' + photoUpStats.memoHit : '')
+                  + 'ms/ca · max ' + photoUpStats.max + 'ms · lỗi ' + photoUpStats.fail + (photoUpStats.extSkip ? ' · bỏ-fallback-Ext-chết ' + photoUpStats.extSkip : '') + (photoUpStats.memoHit ? ' · nhớ-lỗi-bind ' + photoUpStats.memoHit : '') + ' · trần-bind ' + photoUploadLane.getLimit() + '/đỉnh ' + bindLaneCtl.peak + ' (giảm ' + bindLaneCtl.adjDown + '/tăng ' + bindLaneCtl.adjUp + ')'
                 : '')
             : '')
           + ' · giữ cổng (bay/retry/ext/api) ' + waveDiag.gateBlockInflight + '/' + waveDiag.gateBlockRetry
@@ -13473,6 +13524,7 @@
      * tổng, và "n" bị in mà không nói là số lần giữ slot) ⇒ đã sửa bằng nhãn ở phần in, không
      * cần reset thêm. Giữ reset dưới đây cho chắc, không hại gì. */
     photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0; photoUpStats.extSkip = 0; photoUpStats.memoHit = 0;
+    try { resetBindLaneCtl(); } catch (eBlR) { /* ignore */ } // [v1.93.12.32] trần bind về 32 đầu lượt
     try { Object.keys(tailSeen).forEach((k) => delete tailSeen[k]); } catch (eTs) { /* ignore */ }
     waveDiag.slotN = 0; waveDiag.slotAcquireMs = 0; waveDiag.slotPrepMs = 0; waveDiag.slotHoldMs = 0;
     extTimeoutStats.timeout = 0; extTimeoutStats.skipped = 0; extTimeoutStats.found = 0;
