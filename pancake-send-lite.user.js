@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.34-safe-api-liveclip-fast-quota
+// @version      1.93.12.35-safe-api-liveclip-fast-quota
 // @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.34-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.35-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -2788,6 +2788,32 @@
       });
       return !!latest && (Date.now() - latest) <= 7 * 86400000;
     } catch (e) { return false; }
+  }
+
+  /* [v1.93.12.35] Phân loại dữ liệu cửa sổ quảng cáo (ctx 7 ngày) của hội thoại — CHỈ ĐỌC dữ liệu
+   * sẵn có (convCtxCache/redux/payload), không gọi mạng:
+   *  - 'in'      : dr() đúng → gắn cờ is_record_ctx_7_days, API giao được.
+   *  - 'out'     : ĐÃ có dữ liệu mà dr() sai (click mới nhất >7 ngày, hoặc đã GET chi tiết mà
+   *                server không trả ad_clicks, hoặc idle >7 ngày) → API chắc chắn từ chối.
+   *  - 'unknown' : chưa có dữ liệu ad_clicks nào → chưa kết luận; nạp bằng ensureConvCtx khi
+   *                hội thoại nằm trong vùng 24h–7d (ngoài vùng đó cờ không đổi kết quả).
+   * Nền: HAR send 2912 5 (lượt 1.212 chat): 32 lệnh có cờ → 31 thành công; 1.180 lệnh thiếu cờ
+   * → 9 thành công — chủ yếu vì thiếu dữ liệu ad_clicks (preload chỉ ≤150 chat, ctxFull dùng
+   * cache list nên không GET chi tiết), không phải vì chậm/tải. */
+  function convCtx7Class(full, conv) {
+    try {
+      if (!full) return 'unknown';
+      if (isRecordCtx7Days(full)) return 'in';
+      const cc = convCtxCache[full.id || (conv && conv.id) || ''];
+      const hasClicks = !!((cc && cc.ad_clicks && cc.ad_clicks.length)
+        || (full.customers && full.customers[0] && Array.isArray(full.customers[0].ad_clicks) && full.customers[0].ad_clicks.length)
+        || adClicksFromPayload(full));
+      if (hasClicks) return 'out';
+      if (cc && cc.fetched) return 'out';
+      const idle = getConvIdleMs(conv, full);
+      if (!isNaN(idle) && idle > 7 * 86400000) return 'out';
+      return 'unknown';
+    } catch (e) { return 'unknown'; }
   }
 
   /* ============================ CHAT BÌNH LUẬN (type COMMENT) ============================
@@ -7815,6 +7841,20 @@
       ctx.threadId = threadId || null;
       ctx.threadResolved = true;
     }
+    /* [v1.93.12.35] Nạp ad_clicks cho conv THIẾU DỮ LIỆU trong vùng 24h–7d trước khi bắn:
+     * cờ ctx7 chỉ bật khi đánh giá được dr() từ ad_clicks thật. Lô lớn (>150) không được nạp sẵn
+     * và ctxFull thường dùng cache list nên dữ liệu này hay thiếu → API bị từ chối (#551/#10)
+     * dù hội thoại vẫn trong cửa sổ quảng cáo. ensureConvCtx tự bỏ qua (0ms) khi <24h (không cần
+     * cờ) hoặc >7d (cờ chắc chắn sai) — ở đây chỉ gọi đúng vùng còn lại. GET này đồng thời nạp
+     * global_id vào convCtxCache cho khâu dò gid ngay dưới. */
+    if (!ctx.fastOnly && convCtx7Class(full, conv) === 'unknown') {
+      try {
+        const _idle31 = getConvIdleMs(conv, full);
+        if (!isNaN(_idle31) && _idle31 > 86400000 && _idle31 <= 7 * 86400000) {
+          await ensureConvCtx(full);
+        }
+      } catch (e31) { /* ignore */ }
+    }
     if (!ctx.gidResolved && ctx.threadId) {
       const _tGid0 = Date.now();
       const _gidUnknownBefore = gidStats.unknown || 0;
@@ -7996,7 +8036,16 @@
       const full = peekConv(conv) || conv;
       const idle = getConvIdleMs(conv, full);
       if (Number.isFinite(idle) && idle > 86400000 && !isRecordCtx7Days(full)) {
-        return { ok: false, sent: false, windowClosed: true, error: 'Ngoài cửa sổ nhắn tin đã xác minh; không chuyển kênh' };
+        /* [v1.93.12.35] Chưa có dữ liệu ad_clicks ('unknown') thì NẠP rồi đánh giá lại thay vì
+         * chặn oan: conv trong cửa sổ quảng cáo 7 ngày bị thiếu dữ liệu vẫn giao được qua API
+         * khi gắn cờ (HAR send 2912 5: có cờ 31/32 thành công, thiếu cờ 9/1.180). Đã xác định
+         * ngoài cửa sổ ('out') hoặc nạp xong vẫn không có cờ thì giữ nguyên hành vi cũ. */
+        if (convCtx7Class(full, conv) === 'unknown') {
+          try { await ensureConvCtx(full); } catch (e35) { /* ignore */ }
+        }
+        if (!isRecordCtx7Days(full)) {
+          return { ok: false, sent: false, windowClosed: true, error: 'Ngoài cửa sổ nhắn tin đã xác minh; không chuyển kênh' };
+        }
       }
     }
     const r = await sendViaApi(conv, text, photo, {});
@@ -10044,7 +10093,7 @@
         }
         const ch = out.ch;
         const r = out.r;
-        const hasMoreAfterSocket = (ch === 'socket') && !isApi551 && remaining.some((c) => c !== 'socket' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0);
+        const hasMoreAfterSocket = (ch === 'socket') && remaining.some((c) => c !== 'socket' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0); // [v1.93.12.35] bỏ !isApi551: ca gốc API #551 vẫn thử Ext trong bu (đúng quy trình gửi tay)
         if (r && r.ok) {
           markDelivered(conv.id, ch);
           postSendSideEffects(conv);
