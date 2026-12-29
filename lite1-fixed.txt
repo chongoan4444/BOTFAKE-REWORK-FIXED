@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.34-w200.127-nolock-quota
+// @version      1.93.12.30-w200.127-nolock-quota
 // @description  BOTFAKE — nền v1.91.72 Tab + Clipboard, điều phối Wave 200 cục bộ trong tab Pancake (4 làn chính + 2 làn bù song song).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.34-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.30-W200.127-NOLOCK-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -4702,18 +4702,8 @@
     const serverSaysNoGid = !!(ctx && (ctx.httpState === 'ok-no-gid' || ctx.gidDiscoveryState === 'server-no-gid'));
     const shortNoGidWait = !!(isLargeBatch && serverSaysNoGid && GID_NOGID_SHORT_WAIT_MS > 0);
     if (shortNoGidWait) gidStats.shortNoGidWait++;
-    /* [v1.93.12.34] "Chờ ngắn" (server nói không có gid) CHỈ cắt nhánh WebSocket — KHÔNG cắt
-     * thời gian cho Ext finder. Bằng chứng từ extension 0.5.64 (background.js): sendInbox tự
-     * phân giải globalUserId ngay lúc gửi khi payload thiếu ("if facebook && !globalUserId →
-     * getGlobalUserId({pageId,threadId,threadKey,...})") ⇒ bắn thread-only là đường cứu THẬT.
-     * Nhưng finder của nó chạy GraphQL live (thường >1,5s một cuộc gọi khi phải preload
-     * doc_id/quét threadlist) ⇒ cắt còn 1,5s = finder chưa kịp trả lời đã bị chốt null, rồi
-     * cổng no-gid bản cũ lại chặn luôn lệnh gửi thread-only ⇒ ca trôi xuống API cuối và chết
-     * (HAR `send 1234` 14:36: 192/192 lệnh API bị từ chối #10/#551, 0 tin đi). WebSocket vẫn
-     * chờ ngắn 1,5s như cũ; race dùng firstNonNull nên WS trả null sớm không kết thúc lượt dò
-     * khi nhánh Ext còn đang chạy. */
-    const extWaitMs = shortNoGidWait ? 6000 : 10000;
-    const wsWaitMs = shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : (hasExtFinder ? extWaitMs : 6000);
+    const extWaitMs = shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : 10000;
+    const wsWaitMs = hasExtFinder ? extWaitMs : (shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : 6000);
     const extStartDelayMs = discoveryPass === 2 ? 0 : 80;
     const raceTasks = [];
 
@@ -5045,14 +5035,11 @@
       const httpOkNoGid = !!((ctx.httpState === 'ok-no-gid' || ctx.gidDiscoveryState === 'server-no-gid')
         || (ccEntry && ccEntry.fetched && !ccEntry.gid));
       const batchSettled = !!(pageId && !batchGidPromises[pageId]);
-      // [v1.93.12.34] BỎ nhánh `|| shortNoGidWait` của bản cũ [v1.92.35]: nó đóng cổng ngay cả
-      // khi Extension CHƯA HỀ được cho cơ hội trả lời (bản cũ cắt finder còn 1,5s, trong khi
-      // finder chạy GraphQL live cần lâu hơn nhiều) ⇒ lệnh gửi Ext thread-only bị chặn oan, ca
-      // trôi xuống API cuối rồi chết hàng loạt (HAR `send 1234`: 192/192 API bị từ chối, 0 tin
-      // đi — trong khi extension tự phân giải gid lúc gửi, xem sendInbox trong background.js).
-      // Cổng giờ CHỈ đóng khi Extension THẬT SỰ đã trả lời mà không có gid
-      // (extFinderRespondedNoGid) — đúng điều kiện "đủ bằng chứng" ghi ở chú thích trên.
-      if (isLargeBatch && httpOkNoGid && batchSettled && extFinderRespondedNoGid) {
+      // [v1.92.35] `|| shortNoGidWait`: khi ta CHỦ ĐỘNG rút ngắn thời gian dò (server đã trả lời
+      // "không có gid"), thì không đòi thêm bằng chứng "Ext cũng trả lời không có gid" — chính ta
+      // đã không cho Ext đủ thời gian trả lời. Giữ nguyên hệ quả đã đo ở lô 14:28: nhóm này KHÔNG
+      // gửi Ext thread-only (vô ích, chỉ trả 1545041) mà đi thẳng làn API.
+      if (isLargeBatch && httpOkNoGid && batchSettled && (extFinderRespondedNoGid || shortNoGidWait)) {
         ctx.noGidConfirmedByExt = true;
         ctx.gidGateSkipExt = true;
         ctx.gidDiscoveryState = 'ext-responded-no-gid';
@@ -5612,29 +5599,13 @@
     // (đúng guianh1.har: 2 content_ids → 2 fb_ids trong ~30ms). fbIds của chat này giữ ở
     // ctx.nonReusableFbIds — tách hẳn fbId đơn của đường 1 ảnh bên dưới.
     const _items = normalizePhotoItems(photo);
-    /* [v1.93.12.31] NHỚ LỖI BIND (#100) CHO ĐÚNG CHAT NÀY: chuẩn bị (prepareDirectCtx) bind
-     * fail rồi kênh Socket/Ext lại bind lại đúng conv+ảnh đó thêm lần nữa — vô ích vì (#100)
-     * là phán quyết dứt khoát theo từng hội thoại (FB #100 không tải được ảnh cho người dùng
-     * này; code hiện tại cũng đã coi (#100) là definitive ở isDefinitiveNotSent). Chỉ nhớ
-     * đúng lỗi (#100), giữ 60s — đủ phủ prep->Socket trong cùng một lượt xử lý chat, còn
-     * lượt thử lại sau wave vẫn bind lại từ đầu; forceFresh luôn bỏ qua sổ này. Lỗi mạng /
-     * 5xx / 429 KHÔNG nhớ (retry của uploadPhotoForPageRaw đã lo, kênh sau được thử lại). */
-    const _bindSig = String(pageId || '') + '|' + String(convId || '') + '|'
-      + _items.map((x) => ((x && (x.id || x.url)) || '')).join(',');
-    const _memoHit = (!forceFresh && ctx && ctx.photoBindFail && ctx.photoBindFail.sig === _bindSig
-      && (Date.now() - (ctx.photoBindFail.at || 0)) < 60000) ? ctx.photoBindFail : null;
     if (_items.length > 1) {
       if (!forceFresh && ctx && Array.isArray(ctx.nonReusableFbIds) && ctx.nonReusableFbIds.length >= _items.length) {
         return Promise.resolve({ ok: true, fbId: ctx.nonReusableFbIds[0], fbIds: ctx.nonReusableFbIds.slice() });
       }
-      if (_memoHit) { try { photoUpStats.memoHit++; } catch (eMh) { /* ignore */ } return Promise.resolve({ ok: false, error: _memoHit.error }); }
       return photoUploadLane(() => uploadPhotoForPage(pageId, photo, { reusable: false, convId: convId }))
         .then((up) => {
           if (up && up.ok && up.fbIds && ctx) ctx.nonReusableFbIds = up.fbIds;
-          if (ctx) {
-            if (up && up.ok) ctx.photoBindFail = null;
-            else if (up && /\(#100\)/.test(String(up.error || ''))) ctx.photoBindFail = { sig: _bindSig, error: String(up.error), at: Date.now() };
-          }
           return up;
         })
         .catch((e) => ({ ok: false, error: String(e && e.message || e) }));
@@ -5650,15 +5621,10 @@
         return Promise.resolve({ ok: true, fbId: pooledFbId });
       }
     }
-    if (_memoHit) { try { photoUpStats.memoHit++; } catch (eMh2) { /* ignore */ } return Promise.resolve({ ok: false, error: _memoHit.error }); }
     return photoUploadLane(() => uploadPhotoForPage(pageId, photo, { reusable: false, convId: convId }))
       .then((up) => {
         if (up && up.ok && up.fbId && ctx) {
           ctx.nonReusableFbId = up.fbId;
-        }
-        if (ctx) {
-          if (up && up.ok) ctx.photoBindFail = null;
-          else if (up && /\(#100\)/.test(String(up.error || ''))) ctx.photoBindFail = { sig: _bindSig, error: String(up.error), at: Date.now() };
         }
         return up;
       })
@@ -6931,57 +6897,7 @@
    * chat ⇒ 6 920 lệnh phụ nằm TRONG lúc giữ slot main. Trước bản này KHÔNG có một con số nào
    * về khâu đó trong TỔNG HỢP nên mọi kết luận về tốc độ đều là suy đoán. Nay đo đủ để lần sau
    * trả lời được bằng số: upload chiếm bao nhiêu ms/chat, bao nhiêu ca lỗi. */
-  const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0, extSkip: 0, memoHit: 0 };
-  /* [v1.93.12.32] TRẦN ĐỒNG THỜI BIND THÍCH ỨNG (photoUploadLane) — đo từ HAR "send pt 2912 1"
-   * (33,5s, 600 bind content_ids): nhịp khởi phát ≤40 bind/s ⇒ p50 36–56ms, chậm>2s chỉ 6–9%;
-   * ≥60/s ⇒ p50 274ms, chậm>2s 30%, in-flight leo tới 88/96 slot rồi có bind treo tới hạn
-   * 20s — slot bị giữ bởi các bind đang xếp hàng phía server (wait p50 ~5s trong khi blocked
-   * phía trình duyệt chỉ ~15ms). Server không chậm sẵn: ở nhịp thấp nó trả lời 20–40ms.
-   * Trần tĩnh 96 cho phép dội tới 88 bind đồng thời ⇒ tự gây nghẽn rồi tự tịt theo đợt
-   * ("lúc nhanh lúc chậm"). Nay trần khởi điểm 32/lượt, đo p90 của 32 bind hoàn thành gần
-   * nhất: >2500ms thì giảm ×0,7 (sàn 8), <600ms thì tăng +4 (trần 96 = PHOTO_UPLOAD_PARALLEL).
-   * Giảm tối đa 1 lần/500ms, tăng tối đa 1 lần/1s (xem noteBindLaneDuration), reset đầu mỗi lượt. Đường khỏe không bị bóp (bind ~50ms ⇒
-   * trần tự nới về 96); bind theo urls ~1,3s nằm giữa hai ngưỡng nên trần giữ nguyên.
-   * Không đổi phán quyết gửi nào — chỉ đổi số bind đang bay đồng thời. */
-  const BIND_LANE_MIN = 8;
-  const BIND_LANE_MAX = 96;
-  const BIND_LANE_START = 32;
-  const bindLaneCtl = { ring: [], lastAdjAt: 0, peak: BIND_LANE_START, adjDown: 0, adjUp: 0 };
-  function noteBindLaneDuration(dms) {
-    try {
-      const c = bindLaneCtl;
-      c.ring.push(dms);
-      if (c.ring.length > 32) c.ring.shift();
-      if (c.ring.length < 16) return;
-      const now = Date.now();
-      const sorted = c.ring.slice().sort((a, b) => a - b);
-      const p90 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.9))];
-      const isBad = p90 > 2500;
-      const isGood = p90 < 600;
-      if (!isBad && !isGood) return;
-      /* [v1.93.12.32] Giảm nhanh (500ms) nhưng tăng chậm (1s) và chỉ tăng khi cửa sổ đủ 32 mẫu và làn chưa bão hoà:
-       * bind chậm hoàn thành MUỘN nên đầu đợt sổ toàn mẫu nhanh — tăng vội sẽ mở lại 96 trước
-       * khi đuôi chậm kịp về, đúng hình dạng dội 88 đồng thời của HAR. */
-      if (now - c.lastAdjAt < (isBad ? 500 : 1000)) return;
-      if (!photoUploadLane || typeof photoUploadLane.getLimit !== 'function' || typeof photoUploadLane.setLimit !== 'function') return;
-      const lim = photoUploadLane.getLimit();
-      let nl = lim;
-      if (isBad && lim > BIND_LANE_MIN) { nl = Math.max(BIND_LANE_MIN, Math.floor(lim * 0.7)); c.adjDown++; }
-      else if (isGood && lim < BIND_LANE_MAX && c.ring.length >= 32) { // chỉ tăng khi cửa sổ đủ 32 mẫu — tránh mẫu lệch đầu đợt
-        if (typeof photoUploadLane.activeCount === 'function' && photoUploadLane.activeCount() >= lim) return;
-        nl = Math.min(BIND_LANE_MAX, lim + 4); c.adjUp++;
-      }
-      if (nl === lim) return;
-      photoUploadLane.setLimit(nl);
-      c.lastAdjAt = now;
-      if (nl > c.peak) c.peak = nl;
-    } catch (eBl) { /* ignore */ }
-  }
-  function resetBindLaneCtl() {
-    const c = bindLaneCtl;
-    c.ring.length = 0; c.lastAdjAt = 0; c.peak = BIND_LANE_START; c.adjDown = 0; c.adjUp = 0;
-    try { if (photoUploadLane && typeof photoUploadLane.setLimit === 'function') photoUploadLane.setLimit(BIND_LANE_START); } catch (eBl2) { /* ignore */ }
-  }
+  const photoUpStats = { n: 0, ms: 0, max: 0, fail: 0 };
   async function uploadPhotoForPage(pageId, photo, opts) {
     const _tUp = Date.now();
     let _up;
@@ -6992,7 +6908,6 @@
       photoUpStats.n++; photoUpStats.ms += d;
       if (d > photoUpStats.max) photoUpStats.max = d;
       if (!(_up && _up.ok)) photoUpStats.fail++;
-      noteBindLaneDuration(d); // [v1.93.12.32] nuôi bộ điều khiển trần đồng thời bind (đo thời gian server, không gồm chờ lane)
     } catch (eSt) { /* ignore */ }
     return _up;
   }
@@ -7038,26 +6953,11 @@
     }
     // Fallback sang UPLOAD_INBOX_PHOTO qua Extension Pancake (đúng hàm E tại @883200 trong _app)
     const adapter = window.__ExtensionAdapter__;
-    /* [v1.93.12.31] EXT CHẾT => BỎ FALLBACK NGAY, KHÔNG ĐỐT 25s/item giữ slot photoUploadLane.
-     * HAR + log lượt ảnh 09:23 (24 447 chat): bind fail (#100) chỉ ~0,23s nhưng fallback
-     * UPLOAD_INBOX_PHOTO chờ đủ 25s trong khi Ext đã chết cả lô (isExtRunDead) — 96 slot
-     * làn ảnh bị giữ hết bởi thời gian chờ, bind thật chỉ bay ~4 lệnh/s, cổng wave phình
-     * 43–75s. Phán quyết "Ext chết" này trước đây chỉ được tôn trọng ở đường dò gid và
-     * hàng đợi Ext, thiếu mỗi đường ảnh. Bộ ngắt quá tải đang mở cũng coi là không bắn
-     * (Ext không phản hồi thì lệnh upload cũng chỉ nằm chờ hết timeout). Bỏ fallback
-     * KHÔNG đổi kết quả cuối — vẫn trả lỗi bind gốc — chỉ bỏ thời gian chờ vô ích;
-     * Ext sống và không mở ngắt thì fallback giữ nguyên như cũ. */
-    let extUploadDead = false;
-    try { extUploadDead = isExtRunDead() || isExtBreakerOpen(); } catch (eDead0) { extUploadDead = false; }
-    if (extUploadDead && adapter && typeof adapter.send === 'function') { try { photoUpStats.extSkip++; } catch (eSt0) { /* ignore */ } }
-    if (adapter && typeof adapter.send === 'function' && !extUploadDead) {
+    if (adapter && typeof adapter.send === 'function') {
       try {
         const extFbIds = [];
         for (const it of bindItems) {
           if (!it.url) { extFbIds.length = 0; break; }
-          /* [v1.93.12.31] Ext có thể chết giữa vòng đa ảnh (hoặc bấm Dừng): dừng fallback
-           * ngay thay vì đốt thêm 25s cho item kế tiếp. */
-          try { if (state.stopRequested || isExtRunDead() || isExtBreakerOpen()) { extFbIds.length = 0; break; } } catch (eDead1) { /* ignore */ }
           const sep = it.url.indexOf('?') > -1 ? '&' : '?';
           const extRes = await extSendLane(() => adapter.send({
             type: 'UPLOAD_INBOX_PHOTO',
@@ -9014,7 +8914,6 @@
       ctx.wave200Mode = false;
       ctx.nonReusableFbId = null;
       ctx.nonReusableFbIds = null;
-      ctx.photoBindFail = null; // [v1.93.12.31] lượt thử lại Socket: xóa sổ nhớ lỗi bind, cho bind lại từ đầu
     }
     ctx.hasTextMsg = !!(text && String(text).trim().length > 0);
     ctx.deferredToExt = false;
@@ -10066,13 +9965,7 @@
       pageId: pageId,
       // Khớp payload app (@897543): app luôn kèm timeRangeMin. Gửi 0 = lấy mọi mốc.
       timeRangeMin: 0,
-      /* [v1.93.12.34] 2s→30s (khớp timeout mặc định của ExtensionAdapter trong _app cho lệnh
-       * này): phía extension, BATCH quét threadlist tối đa 250 thread (mặc định Al=250, trang
-       * 50) bằng các cuộc gọi GraphQL TUẦN TỰ — 2s không đủ ngay cả khi khỏe, nên batch luôn
-       * lỗi/thiếu (log 14:35: "batch nạp 0/0 mapping (lỗi 1)") và cache gid không bao giờ được
-       * nạp. Lệnh này chỉ ĐỌC và mỗi page chỉ chạy 1 lần/phiên ⇒ nới thời gian chờ không thể
-       * sinh tin trùng, chỉ đổi "lỗi 1" thành mapping thật. */
-    }, { timeout: 30000 }).then((res) => {
+    }, { timeout: 2000 }).then((res) => {
       delete batchGidPromises[pageId];
       const list = res && res.success && res.data && res.data.threadsWithGlobalId;
       /* ═══ [v1.93.6] ĐỪNG ĐÁNH DẤU "ĐÃ NẠP" KHI CHƯA NẠP ĐƯỢC GÌ ═══
@@ -11444,7 +11337,7 @@
                * Mỗi chat có ảnh phải bind fbId riêng (is_reusable=false) TRƯỚC khi bắn. */
               + (photoUpStats.n
                 ? ' · 📷 bind fbId: ' + photoUpStats.n + ' ca · TB ' + Math.round(photoUpStats.ms / photoUpStats.n)
-                  + 'ms/ca · max ' + photoUpStats.max + 'ms · lỗi ' + photoUpStats.fail + (photoUpStats.extSkip ? ' · bỏ-fallback-Ext-chết ' + photoUpStats.extSkip : '') + (photoUpStats.memoHit ? ' · nhớ-lỗi-bind ' + photoUpStats.memoHit : '') + ' · trần-bind ' + photoUploadLane.getLimit() + '/đỉnh ' + bindLaneCtl.peak + ' (giảm ' + bindLaneCtl.adjDown + '/tăng ' + bindLaneCtl.adjUp + ')'
+                  + 'ms/ca · max ' + photoUpStats.max + 'ms · lỗi ' + photoUpStats.fail
                 : '')
             : '')
           + ' · giữ cổng (bay/retry/ext/api) ' + waveDiag.gateBlockInflight + '/' + waveDiag.gateBlockRetry
@@ -11885,18 +11778,6 @@
         const ordered = (remaining.length > 1)
           ? pickBestDirectOrder(conv, pid, buCtx, remaining)
           : remaining.slice();
-        /* [v1.93.12.37] THEO ĐÚNG QUY TRÌNH GỬI TAY CỦA APP: API đã từ chối (#551) thì
-         * canFallbackToExt khớp "(#551...)" ⇒ Extension là kênh KẾ TIẾP, Socket đứng sau.
-         * Bằng chứng: HAR 2912-5 (app tự gửi: API fail 12/12 → fill_admin_name OK 9 ca =
-         * onSuccess của ext/socket) + network-log13 (Ext thẳng Facebook 10/10 có message_id).
-         * Trước đây pickBestDirectOrder xếp Socket trước khi có gid sẵn ⇒ Socket cũng bị
-         * 1545041 ⇒ chuỗi bù cắt ❌ mà Extension chưa từng được thử. Nay chỉ đổi THỨ TỰ trong
-         * chuỗi bù của ca api-#551: Extension chưa thử lên đầu; mỗi kênh vẫn đúng 1 lần. */
-        if (buCtx && buCtx.apiRejected551 && ordered.indexOf('ext') > 0
-            && triedCh.indexOf('ext') < 0 && done.indexOf('ext') < 0) {
-          ordered.splice(ordered.indexOf('ext'), 1);
-          ordered.unshift('ext');
-        }
         const ch = ordered.find((c) => triedCh.indexOf(c) < 0 && done.indexOf(c) < 0) || remaining[0];
         done.push(ch);
         const r = (ch === 'ext')
@@ -11915,12 +11796,7 @@
         }
         const ch = out.ch;
         const r = out.r;
-        /* [v1.93.12.37] Socket bị từ chối KHÔNG cắt chuỗi bù khi còn kênh chưa thử — kể cả ca
-         * gốc API #551. App gửi tay vẫn thử Extension sau khi một kênh bị FB từ chối;
-         * điều kiện !isApi551 cũ chốt ❌ ngay tại Socket dù Extension chưa bắn lần nào
-         * (HAR 2912-4/5 + network-log13: API 551 toàn bộ, Ext thẳng FB 10/10). Mỗi kênh
-         * vẫn đúng 1 lần nhờ buRetryDone nên không lặp lệnh gửi. */
-        const hasMoreAfterSocket = (ch === 'socket') && remaining.some((c) => c !== 'socket' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0);
+        const hasMoreAfterSocket = (ch === 'socket') && !isApi551 && remaining.some((c) => c !== 'socket' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0);
         if (r && r.ok) {
           markDelivered(conv.id, ch);
           postSendSideEffects(conv);
@@ -13559,8 +13435,7 @@
      * (dòng dưới). Vấn đề thật của dòng GIỮ SLOT chỉ là ĐƠN VỊ/ĐỌC SAI (ms/chat bị đọc thành
      * tổng, và "n" bị in mà không nói là số lần giữ slot) ⇒ đã sửa bằng nhãn ở phần in, không
      * cần reset thêm. Giữ reset dưới đây cho chắc, không hại gì. */
-    photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0; photoUpStats.extSkip = 0; photoUpStats.memoHit = 0;
-    try { resetBindLaneCtl(); } catch (eBlR) { /* ignore */ } // [v1.93.12.32] trần bind về 32 đầu lượt
+    photoUpStats.n = 0; photoUpStats.ms = 0; photoUpStats.max = 0; photoUpStats.fail = 0;
     try { Object.keys(tailSeen).forEach((k) => delete tailSeen[k]); } catch (eTs) { /* ignore */ }
     waveDiag.slotN = 0; waveDiag.slotAcquireMs = 0; waveDiag.slotPrepMs = 0; waveDiag.slotHoldMs = 0;
     extTimeoutStats.timeout = 0; extTimeoutStats.skipped = 0; extTimeoutStats.found = 0;
