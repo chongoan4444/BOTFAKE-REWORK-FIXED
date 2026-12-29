@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE FB-DIRECT BRIDGE
 // @namespace    salescript
-// @version      1.1.0
+// @version      1.2.0
 // @description  Cầu nối GM cho BOTFAKE: gửi tin thẳng qua business.facebook.com/messaging/send/ (đường dự phòng khi làn Extension bị bộ ngắt quá tải chặn). Script chính gọi qua window.__botfakeFbDirect.send({pageId, gid, text}). Không cài bridge này thì script chính giữ nguyên hành vi cũ.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -48,24 +48,32 @@
     });
   }
 
-  function _cookieListOnce(details) {
+  let _cookieDiag = '';
+
+  // [v1.2.0] thu ca 2 dang promise (manager moi) va callback (manager cu); tra {arr, code}
+  // code: so cookie doc duoc | 'T' timeout | 'E' loi/khong co API — de chan doan trong log.
+  function _cookieListTry(details) {
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = (v, code) => { if (!settled) { settled = true; resolve({ arr: v, code }); } };
       try {
-        if (typeof GM_cookie === 'undefined' || !GM_cookie || typeof GM_cookie.list !== 'function') return resolve(null);
-        let done = false;
-        const finish = (v) => { if (!done) { done = true; resolve(v); } };
-        const maybePromise = GM_cookie.list(details, (arr) => finish(Array.isArray(arr) ? arr : null));
-        if (maybePromise && typeof maybePromise.then === 'function') {
-          maybePromise.then((arr) => finish(Array.isArray(arr) ? arr : null)).catch(() => finish(null));
+        if (typeof GM_cookie === 'undefined' || !GM_cookie || typeof GM_cookie.list !== 'function') return finish(null, 'E');
+        let p = null;
+        try { p = GM_cookie.list(details); } catch (e) { p = null; }
+        if (p && typeof p.then === 'function') {
+          p.then((arr) => finish(Array.isArray(arr) ? arr : null, Array.isArray(arr) ? String(arr.length) : 'E'))
+            .catch(() => finish(null, 'E'));
+        } else {
+          try {
+            GM_cookie.list(details, (arr) => finish(Array.isArray(arr) ? arr : null, Array.isArray(arr) ? String(arr.length) : 'E'));
+          } catch (e) { finish(null, 'E'); }
         }
-        setTimeout(() => finish(null), 3000);
-      } catch (e) { resolve(null); }
+        setTimeout(() => finish(null, 'T'), 2500);
+      } catch (e) { finish(null, 'E'); }
     });
   }
 
-  // [v1.1.0] cookie c_user tren trinh duyet co domain ".facebook.com" — truy van theo domain tran
-  // "facebook.com" (ban 1.0.0) khong khop nen luon null. Thu lan luot: list-all loc domain facebook,
-  // domain cham, domain tran, theo URL (kieu chrome.cookies.getAll ma extension dung).
+  // cookie c_user nam o domain ".facebook.com"; thu lan luot cac dang truy van
   async function getCUserFromCookie() {
     const queries = [
       { name: 'c_user' },
@@ -73,20 +81,54 @@
       { domain: 'facebook.com', name: 'c_user' },
       { url: 'https://www.facebook.com/', name: 'c_user' },
     ];
+    const codes = [];
     for (const q of queries) {
-      const arr = await _cookieListOnce(q);
+      const { arr, code } = await _cookieListTry(q);
+      codes.push(code);
       if (!arr) continue;
-      const hit = arr.find((c) => c && c.name === 'c_user' && hit_ok(c));
-      if (hit && hit.value) return String(hit.value);
+      const hit = arr.find((c) => c && c.name === 'c_user' && (!c.domain || String(c.domain).indexOf('facebook.com') >= 0));
+      if (hit && hit.value) { _cookieDiag = codes.join('/'); return String(hit.value); }
+    }
+    _cookieDiag = codes.join('/');
+    return null;
+  }
+
+  // [v1.2.0] dao token theo nhieu dang FB tung dung (script JSON, JSON long, input an),
+  // khong chi DTSGInitialData kieu cu.
+  function _digDtsg(text) {
+    let m = text.match(/<script[^>]*\bid\s*=\s*"DTSGInitialData"[^>]*>([\s\S]*?)<\/script>/);
+    if (m) {
+      try { const j = JSON.parse(m[1]); if (j && j.token) return j.token; } catch (e) { /* thử dạng khác */ }
+    }
+    m = text.match(/"DTSGInitialData"\s*:\s*\{[^}]*?"token"\s*:\s*"([^"]{8,})"/);
+    if (m) return m[1];
+    m = text.match(/"dtsg"\s*:\s*\{\s*"token"\s*:\s*"([^"]{8,})"/);
+    if (m) return m[1];
+    m = text.match(/"fb_dtsg"\s*:\s*"([^"]{8,})"/);
+    if (m) return m[1];
+    const tag = text.match(/<input[^>]*\bname\s*=\s*"fb_dtsg"[^>]*>/);
+    if (tag) {
+      const v = tag[0].match(/value\s*=\s*"([^"]+)"/);
+      if (v) return v[1];
     }
     return null;
-    function hit_ok(c) { return !c.domain || String(c.domain).indexOf('facebook.com') >= 0; }
+  }
+
+  function _digCUser(text) {
+    const m = text.match(/"c_user"\s*:\s*"?\d{5,}/)
+      || text.match(/"actorID"\s*:\s*"?\d{9,}/)
+      || text.match(/\bc_user=(\d{5,})/);
+    if (!m) return null;
+    const mm = m[0].match(/(\d{5,})/);
+    return mm ? mm[1] : null;
   }
 
   // [v1.1.0] goc loi ban 1.0.0: GET business.facebook.com/ goc chi la vo redirect, khong chua token.
   // Extension lay fb_dtsg bang cach mo popup adsmanager that roi sniff XHR — userscript khong sniff duoc
   // nen fetch cac trang that co nhung DTSGInitialData trong HTML (www truoc), dung lai tai nguon dau tien
   // co token. Cac loi song song dung chung 1 luot thu hoach (in-flight) thay vi race nhau.
+  // [v1.2.0] them co hieu trang (D=co DTSGInitialData, F=co fb_dtsg, U=co c_user, L=co o email dang nhap)
+  // va ma chan doan cookie vao loi de lan sau nhin log biet ngay no nam o dau.
   let _harvestPromise = null;
   async function harvest() {
     const now = Date.now();
@@ -99,54 +141,42 @@
     }
     _harvestPromise = (async () => {
       const urls = [
-        ['www', 'https://www.facebook.com/'],
-        ['ads', 'https://www.facebook.com/adsmanager'],
-        ['biz', 'https://business.facebook.com/latest/'],
-        ['bizroot', 'https://business.facebook.com/'],
+        ['www', 'https://www.facebook.com/', 15000],
+        ['biz', 'https://business.facebook.com/latest/', 10000],
+        ['msg', 'https://www.facebook.com/messages/', 10000],
+        ['ads', 'https://www.facebook.com/adsmanager', 10000],
       ];
       let dtsg = null;
-      let html = '';
+      let cuserHtml = null;
       const diag = [];
-      for (const [tag, url] of urls) {
+      for (const [tag, url, tmo] of urls) {
         try {
           const r = await gmXhr({
             method: 'GET',
             url,
             headers: { accept: 'text/html,application/xhtml+xml' },
-            timeout: 20000,
+            timeout: tmo,
           });
           const text = r.text || '';
-          diag.push(tag + '=' + r.status + '/' + text.length);
-          if (!html && text) html = text;
+          const flags = (text.indexOf('DTSGInitialData') >= 0 ? 'D' : '')
+            + (text.indexOf('fb_dtsg') >= 0 ? 'F' : '')
+            + (text.indexOf('c_user') >= 0 ? 'U' : '')
+            + (text.indexOf('name="email"') >= 0 ? 'L' : '');
+          diag.push(tag + '=' + r.status + '/' + Math.round(text.length / 1024) + 'k' + (flags ? ':' + flags : ''));
           if (text) {
-            const m = text.match(/<script[^>]*id="DTSGInitialData"[^>]*>([\s\S]*?)<\/script>/);
-            if (m) {
-              try {
-                const j = JSON.parse(m[1]);
-                if (j && j.token) dtsg = j.token;
-              } catch (e) { /* giữ null */ }
-            }
-            if (!dtsg) {
-              const m2 = text.match(/"fb_dtsg"\s*:\s*"([^"]{8,})"/) || text.match(/name="fb_dtsg"[^>]*value="([^"]+)"/);
-              if (m2) dtsg = m2[1];
-            }
+            if (!dtsg) dtsg = _digDtsg(text);
+            if (!cuserHtml) cuserHtml = _digCUser(text);
           }
         } catch (e) {
-          diag.push(tag + '=ERR');
+          diag.push(tag + '=E');
         }
         if (dtsg) break;
       }
       let cuser = await getCUserFromCookie();
-      if (!cuser && html) {
-        const m3 = html.match(/"c_user"\s*:\s*"?\d{5,}/) || html.match(/c_user=(\d{5,})/);
-        if (m3) {
-          const mm = m3[0].match(/(\d{5,})/);
-          if (mm) cuser = mm[1];
-        }
-      }
+      if (!cuser) cuser = cuserHtml;
       if (!dtsg || !cuser) {
         _harvestFailAt = Date.now();
-        const err = new Error('harvest-incomplete dtsg=' + !!dtsg + ' cuser=' + !!cuser + ' [' + diag.join(' ') + ']');
+        const err = new Error('harvest-incomplete d=' + (dtsg ? 1 : 0) + ' c=' + (cuser ? 1 : 0) + ' [' + diag.join(' ') + ' ck=' + _cookieDiag + ']');
         err.harvest = true;
         throw err;
       }
@@ -234,6 +264,6 @@
 
   UW.__botfakeFbDirect = {
     send,
-    ping: () => ({ version: '1.1.0' }),
+    ping: () => ({ version: '1.2.0' }),
   };
 })();
