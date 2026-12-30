@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.65-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.66-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.65-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.66-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -10059,6 +10059,14 @@
   const BU_RETRY_MS = 1000;     // Socket: kênh dự phòng cuối (1s)
   const BU_SPREAD_MS = 50;      // rải nhẹ 50ms — hàng đợi Socket/Ext vốn đã tự điều tiết
   const buRetryDone = {}; // convId → đã bù trong lượt này
+  /* [v1.93.12.66] CẦU DAO NHÓM CHẾT CUỐI: số ca bù liên tiếp mà Ext/mercury trả 1545041
+   * (người nhận không có mặt — phán quyết dứt khoát của FB) theo page. Vượt ngưỡng ⇒
+   * chuỗi bù bỏ qua Ext cho các ca còn lại (đi API cuối hoặc chốt ❌) thay vì
+   * "chứng minh chết" từng ca ~1s/ca suốt đuôi lượt (lô 15:24 .61: 183 ca chết,
+   * đuôi chờ xác nhận 190s). Chỉ BỎ kênh ⇒ không thể sinh tin trùng; ca sống lẻ
+   * vẫn được API thử 1 lần. Reset khi có ca bù thành công cùng page. */
+  const buDeadStreak = {}; // pageId → chuỗi ca bù Ext liên tiếp bị 1545041
+  const BU_DEAD_STREAK_LIMIT = 20;
   const ctx7Retried = {}; // convId → đã gửi lại 1 lần kèm cờ ctx-7-days trong lượt này (chống lặp vô hạn)
   let buRetrySeq = 0;
   // [v1.92.31] đếm số dòng ❌ "bỏ thử lần 2" đã in ĐỦ LÝ DO (20 dòng đầu) — sau đó in bản gọn
@@ -10962,8 +10970,18 @@
           : (remaining.length > 1)
             ? pickBestDirectOrder(conv, pid, buCtx, remaining)
             : remaining.slice();
-        const ch = ordered.find((c) => triedCh.indexOf(c) < 0 && done.indexOf(c) < 0) || remaining[0];
+        let ch = ordered.find((c) => triedCh.indexOf(c) < 0 && done.indexOf(c) < 0) || remaining[0];
         done.push(ch);
+        /* [v1.93.12.66] CẦU DAO NHÓM CHẾT: page đã liên tiếp ≥20 ca bù bị 1545041 ⇒ bỏ qua Ext
+         * cho ca này (xem chú thích buDeadStreak). Còn kênh khác trong chuỗi thì đi kênh đó
+         * (API chạy song song hàng loạt); hết kênh ⇒ trả kết quả recipientUnavailable để
+         * nhánh chốt ở dưới kết luận ❌ ngay — khỏi tốn lượt prepare+mercury nữa. */
+        if (ch === 'ext' && pid && (buDeadStreak[pid] || 0) >= BU_DEAD_STREAK_LIMIT) {
+          const altCh = ordered.find((c) => c !== 'ext' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0)
+            || remaining.find((c) => c !== 'ext' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0);
+          if (altCh) { ch = altCh; done.push(ch); }
+          else { return { ch: 'ext', r: { ok: false, sent: false, recipientUnavailable: true, error: 'FB liên tục báo người nhận không có mặt (mã 1545041) — bỏ qua Extension cho nhanh' } }; }
+        }
         const r = (ch === 'ext')
           ? await sendViaExtension(conv, text, photo, buCtx)
           : (ch === 'api')
@@ -10986,6 +11004,12 @@
         }
         const ch = out.ch;
         const r = out.r;
+        /* [v1.93.12.66] CẦU DAO NHÓM CHẾT: đếm chuỗi ca bù bị 1545041 theo page (xem buDeadStreak). */
+        try {
+          const _pidS = (buCtx.full && (buCtx.full.page_id || buCtx.full.pageId)) || conv.pageId || String(conv.id || '').split('_')[0];
+          if (_pidS && r && r.ok) buDeadStreak[_pidS] = 0;
+          else if (_pidS && ch === 'ext' && r && (r.recipientUnavailable || /1545041/.test(String(r.error || '')))) buDeadStreak[_pidS] = (buDeadStreak[_pidS] || 0) + 1;
+        } catch (eS) { /* ignore */ }
         // [v1.93.12.41] kênh bù trả 'Đã dừng' vì WALLWIN cắt lượt ⇒ không chốt ❌, không nối chuỗi bù tiếp — để sổ SÓT thu thập
         if (r && !r.ok && (r.error || '') === 'Đã dừng' && wallStopNow()) {{
           try {{ clearBgPending(conv.id); }} catch (eWsC) {{ /* ignore */ }}
@@ -12707,6 +12731,7 @@
     try { resetVerifyPending(); } catch (eVR) { /* ignore */ }
     buRetrySeq = 0;
     Object.keys(buRetryDone).forEach((k) => { delete buRetryDone[k]; });
+    Object.keys(buDeadStreak).forEach((k) => { delete buDeadStreak[k]; }); // [v1.93.12.66] chuỗi chết tính theo lượt
     Object.keys(deliveredIds).forEach((k) => { delete deliveredIds[k]; });
     Object.keys(claimedSendIds).forEach((k) => { delete claimedSendIds[k]; });
     Object.keys(outboundLock).forEach((k) => { delete outboundLock[k]; });
