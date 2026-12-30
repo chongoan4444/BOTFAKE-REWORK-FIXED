@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.59-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.60-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.59-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.60-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6390,7 +6390,12 @@
     // [v1.93.12.56] Ext CHẬM (p90 >8s / vừa timeout liên tiếp / làn Ext gửi kín chỗ) ⇒ FB-mercury
     // bắn TRƯỚC thay vì xếp hàng Ext (log 14:31: Ext p90 132s trong khi mercury giao 128/130 ca).
     // Chưa bắn được qua mercury (mất phiên/rate-limit) ⇒ tự rơi về Ext như cũ ở trên.
-    if (!state.stopRequested && globalUserId && extLooksSlow()) {
+    // [v1.93.12.60] Đường BÙ (ctx.isBuRetry): có gid thật là thử mercury TRƯỚC luôn (không chờ Ext chậm) —
+    // adapter của Extension xử lý tuần tự ~1 ca/s là trần của đuôi bù, trong khi mercury POST song song
+    // theo làn chuẩn bị (log 14:44: bù Extension rỉ 2–3 ca/3s suốt nhiều phút). Phiên chết/rate-limit
+    // vẫn rớt về Ext như cũ (sessionPre/sessionKind ⇒ null). Đường chính giữ điều kiện Ext chậm
+    // để không bắn mercury ào ạt khi Extension đang khỏe.
+    if (!state.stopRequested && globalUserId && (extLooksSlow() || (ctx && ctx.isBuRetry))) {
       const fbRes3 = await tryFbMercurySubstitute(conv, text, photo, ctx, false);
       if (fbRes3) return fbRes3;
     }
