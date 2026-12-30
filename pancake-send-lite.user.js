@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.56-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.57-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.56-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.57-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -8638,6 +8638,20 @@
       // khách vắng (HAR: mỗi ca ~908ms) nhanh hơn rõ rệt khi đi API trước. Ext vẫn là dự phòng.
       const httpPlan = ['api', 'ext'].concat(seq.filter((x) => x !== 'api' && x !== 'ext' && x !== 'socket'));
       if (httpPlan.length) return httpPlan;
+    }
+    // [v1.93.12.57] Chuỗi bù: API lên TRƯỚC Ext khi chat còn trong cửa sổ (idle ≤24h hoặc cờ ctx7 còn hạn) —
+    // API dứt khoát ~1,3s/ca (thành công hoặc (#551) khách chết) thay vì xếp hàng Ext p90 132s (log 14:31).
+    // Ngoài cửa sổ (>7 ngày chắc chắn sai cờ ctx7, hoặc idle 24h+7d không cờ) GIỮ Ext trước: API vô vọng
+    // (#10-window), bài học v1.91.94 — API trước mù quáng chỉ 2,91 tin/s thay vì 20,77 tin/s Ext trước.
+    if (seq.indexOf('api') > -1) {
+      try {
+        const fullRef = (ctx && ctx.full) || peekConv(conv) || conv;
+        const idleMs = getConvIdleMs(conv, fullRef);
+        const inWin = Number.isFinite(idleMs)
+          ? (idleMs <= 86400000 || (isRecordCtx7Days(fullRef) && idleMs <= 7 * 86400000))
+          : !!isRecordCtx7Days(fullRef);
+        if (inWin) return ['api'].concat(seq.filter((x) => x !== 'api'));
+      } catch (eAw) { /* ignore: giữ thứ tự cũ */ }
     }
     // [v1.91.86] Né Socket khi page chứng minh là gửi không tới.
     // [v1.92.40] Điều kiện đổi từ "ACK chết" (suy diễn) sang "bằng chứng giao hàng" (pageSocketUsable).
