@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.66-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.67-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.66-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.67-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -2446,6 +2446,7 @@
     wsHit: 0, extHit: 0, extUnknown: 0, unknown: 0, batchMappings: 0,
     batchReturned: 0, batchFail: 0, extRespondedNoGid: 0, gateSkip: 0,
     shortNoGidWait: 0,
+    shortNoGidHit: 0, // [v1.93.12.67] nhóm chờ-ngắn dò ra gid (đo lại hiệu quả finder sau .61)
   };
   function resetGidStats() {
     Object.keys(gidStats).forEach((k) => { gidStats[k] = 0; });
@@ -4149,9 +4150,17 @@
      * để dò kỹ. Tắt nhanh: GID_NOGID_SHORT_WAIT_MS = 0. */
     const GID_NOGID_SHORT_WAIT_MS = 1500;
     const serverSaysNoGid = !!(ctx && (ctx.httpState === 'ok-no-gid' || ctx.gidDiscoveryState === 'server-no-gid'));
-    const shortNoGidWait = !!(isLargeBatch && serverSaysNoGid && GID_NOGID_SHORT_WAIT_MS > 0);
+    /* [v1.93.12.67] Số đo 287/287 cũ có từ TRƯỚC khi vá PRELOAD_DOC_IDS (.61): khi đó finder của
+     * extension chưa có doc_id nên trả "không có gid" gần như tức thì. Nay doc_id nạp sẵn
+     * (batch success cả hai page đã đo) => finder chạy được thật 3 chiến lược, nhưng SW lạnh
+     * + tự nạp doc_id đã ngốn 1-3s. Hai nới an toàn: (1) ĐƯỜNG BÙ (isBuRetry) miễn chờ-ngắn
+     * — gid ở đây mở khóa mercury cứu ca, làn bù 160 luồng song song nên chờ thêm không
+     * nghẽn phát lệnh; (2) làn chính: page đã warm (batch nạp thành công trong phiên này)
+     * thì cho 3s thay vì 1,5s. Đếm riêng shortNoGidHit để lượt sau có số thật. */
+    const _gidPreloadWarm = !!(pageId && batchGidFetchedPages[pageId]);
+    const shortNoGidWait = !!(isLargeBatch && serverSaysNoGid && GID_NOGID_SHORT_WAIT_MS > 0 && !(ctx && ctx.isBuRetry));
     if (shortNoGidWait) gidStats.shortNoGidWait++;
-    const extWaitMs = shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : 10000;
+    const extWaitMs = shortNoGidWait ? (_gidPreloadWarm ? 3000 : GID_NOGID_SHORT_WAIT_MS) : 10000;
     const wsWaitMs = hasExtFinder ? extWaitMs : (shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : 6000);
     const extStartDelayMs = discoveryPass === 2 ? 0 : 80;
     const raceTasks = [];
@@ -4283,6 +4292,7 @@
           extSettled = true;
           const elapsedMs = Date.now() - extStartedAt;
           if (val && String(val) !== badGid) {
+            if (shortNoGidWait) gidStats.shortNoGidHit = (gidStats.shortNoGidHit || 0) + 1; // [v1.93.12.67]
             // Extension trả về SAU khi timer đã nổ: vẫn lưu cache cho kênh sau/Pass 2,
             // nhưng không đếm nguồn thêm lần nữa (promise dò đã chốt null rồi).
             if (!alreadySettled) {
