@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.38-w200.127-nolock-quota-realsim-wallwin
+// @version      1.93.12.39-w200.127-nolock-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM — mô phỏng tiến trình gửi thật của Pancake (mở hội thoại, API/Extension/Socket đúng thứ tự app, fill_admin_name/update_global_id/sync_conversation, check_inbox/contents-touch).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.38-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.39-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -13635,7 +13635,7 @@
       const warnComment = nComment
         ? '\n\n⚠ Trong đó ' + nComment + ' chat loại BÌNH LUẬN — sẽ gửi dưới dạng TRẢ LỜI BÌNH LUẬN (công khai dưới bài viết)!'
         : '';
-      const imgNote = imgState ? '\n\n📷 Kèm ảnh: ' + (imgState.name || 'ảnh')
+      const imgNote = imgState ? '\n\n📷 Kèm ảnh: ' + ((Array.isArray(state.imagePool) && state.imagePool.length > 1) ? ('POOL ' + state.imagePool.length + ' ảnh — mỗi chat random 1 ảnh: ' + state.imagePool.map((p) => p.name).join(', ')) : (imgState.name || 'ảnh'))
         : (state.quickReply && state.quickReply.items && state.quickReply.items.length)
           ? '\n\n⚡ Câu nhanh "' + state.quickReply.shortcut + '" — ' + state.quickReply.items.length + ' ảnh (bắt bằng Alt+Q)' : '';
       const modeTag = useClipboardMode ? ' [📋 TỪ CLIPBOARD]' : ' [📝 CÂU TRÊN GIAO DIỆN]';
@@ -13894,6 +13894,8 @@
     const fbIdByPage = {};
     const apiFbIdsByPage = {};
     const contentIdByPage = {};
+    const poolFbByPage = {};      // [v1.93.12.39] pool ảnh: pageId -> mảng fbId theo _i của ảnh pool
+    const poolContentByPage = {}; // [v1.93.12.39] pool ảnh: pageId -> mảng content_id theo _i
     const qrPhotoByPage = {};
     const qrSel = state.quickReply;
     if (qrSel && Array.isArray(qrSel.items) && qrSel.items.length) {
@@ -13944,7 +13946,35 @@
       }
       photo = { qr: true, shortcut: qrSel.shortcut, items: qrSel.items, parts: (Array.isArray(qrSel.parts) && qrSel.parts.length) ? qrSel.parts : [{ text: qrSel.text || '', items: qrSel.items }], url: qrSel.items[0].url, id: qrSel.items[0].id, w: qrSel.items[0].w || 0, h: qrSel.items[0].h || 0 };
     } else if (imgState && (imgState.file || imgState.url)) {
-      if (imgState.file) {
+      const imgPool = (Array.isArray(state.imagePool) && state.imagePool.length > 1) ? state.imagePool : null; // [v1.93.12.39] pool ảnh tải lên từ máy
+      if (imgPool) {
+        logLine('☁️ Pool ' + imgPool.length + ' ảnh — đang tải lên Pancake (mỗi chat random 1 ảnh trong pool)…');
+        const poolItems = [];
+        for (let pi = 0; pi < imgPool.length; pi++) {
+          if (state.stopRequested) break;
+          const pent = imgPool[pi];
+          const up = await uploadContentFile(pent.file);
+          if (!up.ok) {
+            logLine('⚠ Pool: tải lỗi ảnh "' + (pent.name || pi) + '" (' + up.error + ') — bỏ ảnh này, vẫn gửi với các ảnh còn lại');
+            continue;
+          }
+          poolItems.push({ _i: pi, url: up.url, id: up.id, fbId: '', w: pent.w || 0, h: pent.h || 0, name: pent.name });
+        }
+        if (!poolItems.length) {
+          logLine('⛔ Không tải được ảnh nào trong pool — HỦY gửi để tránh gửi thiếu ảnh.');
+          state.sending = false;
+          batchStats.active = false;
+          unfreezeSendChecklist();
+          reportExtJob({ phase: 'idle' });
+          stopKeepAliveAudio();
+          render();
+          return;
+        }
+        photo = poolItems.length > 1
+          ? { pool: poolItems, url: poolItems[0].url, id: poolItems[0].id, fbId: '', w: poolItems[0].w || 0, h: poolItems[0].h || 0 }
+          : { url: poolItems[0].url, id: poolItems[0].id, fbId: '', w: poolItems[0].w || 0, h: poolItems[0].h || 0 };
+        logLine('☁️ Pool sẵn sàng ' + poolItems.length + ' ảnh — đang gắn attachment cho từng page (mỗi chat random 1 ảnh)…');
+      } else if (imgState.file) {
         logLine('☁️ Đang tải ảnh lên Pancake…');
         const up = await uploadContentFile(imgState.file);
         if (!up.ok) {
@@ -13952,7 +13982,7 @@
           state.sending = false;
           batchStats.active = false;
           unfreezeSendChecklist();
-            reportExtJob({ phase: 'idle' });
+          reportExtJob({ phase: 'idle' });
           stopKeepAliveAudio();
           render();
           return;
@@ -13970,8 +14000,35 @@
         const p = c.pageId || String(c.id || '').split('_')[0];
         if (p && pageIds.indexOf(p) === -1) pageIds.push(p);
       });
+      const bindItems = (Array.isArray(photo.pool) && photo.pool.length > 1) ? photo.pool : [photo]; // [v1.93.12.39] pool: gắn từng ảnh
       for (let i = 0; i < pageIds.length; i++) {
         if (state.stopRequested) break;
+        if (bindItems.length > 1) {
+          const fbArr = [];
+          const cidArr = [];
+          let okN = 0;
+          for (let bi = 0; bi < bindItems.length; bi++) {
+            if (state.stopRequested) break;
+            const it = bindItems[bi];
+            let pagePhoto = it;
+            if (!it.id && it.url) {
+              const cid = await resolveContentIdForPageUrl(pageIds[i], it.url);
+              if (cid) { cidArr[it._i] = cid; pagePhoto = Object.assign({}, it, { id: cid }); }
+            }
+            const up2 = await uploadPhotoForPage(pageIds[i], pagePhoto);
+            fbArr[it._i] = up2.ok ? up2.fbId : '';
+            if (up2.ok) okN++;
+          }
+          poolFbByPage[pageIds[i]] = fbArr;
+          poolContentByPage[pageIds[i]] = cidArr;
+          fbIdByPage[pageIds[i]] = fbArr[bindItems[0]._i] || '';
+          contentIdByPage[pageIds[i]] = cidArr[bindItems[0]._i] || '';
+          apiFbIdsByPage[pageIds[i]] = fbArr.filter(Boolean);
+          logLine(okN
+            ? '☁️ Page ' + pageIds[i] + ': gắn pool OK (' + okN + '/' + bindItems.length + ' ảnh)'
+            : '⚠ Page ' + pageIds[i] + ': không gắn được ảnh nào trong pool — chat page này sẽ báo lỗi');
+          continue;
+        }
         let pagePhoto = photo;
         if (!photo.id && photo.url) {
           const cid = await resolveContentIdForPageUrl(pageIds[i], photo.url);
@@ -14217,9 +14274,17 @@
           // Câu nhanh NHIỀU ĐOẠN → gửi từng đoạn lần lượt theo đúng thứ tự của câu lệnh
           r = await sendQrParts(c, multiParts, sendOpts);
         } else {
-          const photoArg = photo.qr
-            ? { items: qrPage.items, url: qrPage.url, id: qrPage.id, fbId: fbIdByPage[p] || '', fbIds: apiFbIdsByPage[p] || [], w: qrPage.w || 0, h: qrPage.h || 0 }
-            : { url: photo.url, id: photo.id || contentIdByPage[p] || '', fbId: fbIdByPage[p] || '', w: photo.w, h: photo.h };
+          let photoArg;
+          if (photo.qr) {
+            photoArg = { items: qrPage.items, url: qrPage.url, id: qrPage.id, fbId: fbIdByPage[p] || '', fbIds: apiFbIdsByPage[p] || [], w: qrPage.w || 0, h: qrPage.h || 0 };
+          } else if (Array.isArray(photo.pool) && photo.pool.length > 1) {
+            // [v1.93.12.39] Pool ảnh: mỗi chat random 1 ảnh trong pool (chỉ đường ảnh tải lên từ máy; QR/ảnh-trang giữ nguyên)
+            const _pi = (Math.random() * photo.pool.length) | 0;
+            const _it = photo.pool[_pi];
+            photoArg = { url: _it.url, id: _it.id || (poolContentByPage[p] || [])[_it._i] || '', fbId: (poolFbByPage[p] || [])[_it._i] || '', w: _it.w || 0, h: _it.h || 0 };
+          } else {
+            photoArg = { url: photo.url, id: photo.id || contentIdByPage[p] || '', fbId: fbIdByPage[p] || '', w: photo.w, h: photo.h };
+          }
           const fbId = photoArg.fbId || '';
           if (!fbId && c.type === 'comment') {
             done++;
@@ -15593,6 +15658,8 @@
               <button class="b b-gray" id="ssb-img-pick" title="Bấm nút này rồi CLICK vào 1 ảnh bất kỳ trên giao diện Pancake (ảnh trong chat, ảnh mẫu…) — ảnh đó sẽ được dùng làm ảnh gửi">🖼 Chọn ảnh trên trang</button>
               <span class="hint" id="ssb-img-info">Chưa chọn — bấm nút rồi click 1 ảnh trên giao diện (hoặc Ctrl+V dán ảnh)</span>
               <button class="b b-gray" id="ssb-img-clear" style="display:none">✕ Bỏ ảnh</button>
+              <button class="b b-gray" id="ssb-img-files" title="Chọn NHIỀU ảnh từ máy (tối đa 7) — mỗi chat random 1 ảnh trong số đó (pool). Ảnh click trên trang / câu nhanh vẫn là 1 ảnh như cũ">📁 Nhiều ảnh</button>
+              <input type="file" id="ssb-img-file-input" accept="image/*" multiple style="display:none">
             </div>
             <div id="ssb-img-preview-wrap" style="display:none;margin:2px 0 4px"><img id="ssb-img-preview" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #475569;display:block" title="Ảnh đang chọn để gửi"></div>
             <div class="row" style="align-items:center">
@@ -15783,6 +15850,7 @@
       if (imgClearBtn) imgClearBtn.style.display = im ? '' : 'none';
     };
     const setImg = (file) => {
+      clearImgPool(); // [v1.93.12.39] chọn ảnh đơn / bỏ ảnh ⇒ xóa pool
       if (file) clearQrSelection();
       if (state.image && state.image.file && state.image.url) { try { URL.revokeObjectURL(state.image.url); } catch (e) { /* ignore */ } }
       state.image = file ? { file, name: file.name || 'ảnh', url: URL.createObjectURL(file), w: 0, h: 0 } : null;
@@ -15800,11 +15868,54 @@
       }
       updateImgPreview();
     };
+    // [v1.93.12.39] POOL ẢNH (tinh túy AutoRMKT multi_image_random — chọn nhiều ảnh, mỗi chat random 1 ảnh):
+    // chỉ cho ảnh tải lên từ máy (nút Nhiều ảnh / dán nhiều file); ảnh click trên trang + câu nhanh
+    // giữ nguyên 1 ảnh. Tối đa 7 ảnh. Chọn 1 ảnh / bỏ ảnh / chọn ảnh trang ⇒ pool tự xóa (setImg/setImgUrl).
+    const POOL_MAX = 7;
+    function clearImgPool() {
+      try {
+        if (Array.isArray(state.imagePool)) {
+          state.imagePool.forEach((p) => { try { if (p && p.url) URL.revokeObjectURL(p.url); } catch (e) { /* ignore */ } });
+          state.imagePool = null;
+        }
+      } catch (e) { /* ignore */ }
+    }
+    const setImgPool = (files) => {
+      const arr = Array.from(files || []).filter((f) => f && f.type && f.type.indexOf('image/') === 0);
+      if (!arr.length) { logLine('⚠ Pool ảnh: không có file ảnh hợp lệ nào được chọn.'); return; }
+      if (arr.length === 1) { setImg(arr[0]); return; }
+      const picked = arr.slice(0, POOL_MAX);
+      if (arr.length > POOL_MAX) logLine('⚠ Pool ảnh: chỉ giữ ' + POOL_MAX + ' ảnh đầu, bỏ ' + (arr.length - POOL_MAX) + ' ảnh vượt giới hạn.');
+      clearQrSelection();
+      if (state.image && state.image.file && state.image.url) { try { URL.revokeObjectURL(state.image.url); } catch (e) { /* ignore */ } }
+      clearImgPool();
+      state.imagePool = picked.map((file) => ({ file, name: file.name || 'ảnh', url: URL.createObjectURL(file), w: 0, h: 0 }));
+      state.image = state.imagePool[0]; // preview + dòng tóm tắt lượt dùng ảnh đầu; ảnh thật mỗi chat random lúc gửi
+      state.imagePool.forEach((ent) => {
+        if (typeof createImageBitmap === 'function') {
+          createImageBitmap(ent.file).then((bm) => { ent.w = bm.width; ent.h = bm.height; if (bm.close) bm.close(); }).catch(() => { /* ignore */ });
+        }
+      });
+      if (imgInfo) imgInfo.textContent = '📷 Pool ' + state.imagePool.length + ' ảnh (mỗi chat random 1): ' + state.imagePool.map((p) => p.name).join(', ');
+      updateImgPreview();
+      logLine('📷 Đã chọn pool ' + state.imagePool.length + ' ảnh — mỗi chat sẽ random 1 ảnh: ' + state.imagePool.map((p) => p.name).join(', '));
+    };
+    const imgFilesBtn = root.getElementById('ssb-img-files');
+    const imgFileInput = root.getElementById('ssb-img-file-input');
+    if (imgFilesBtn && imgFileInput) {
+      imgFilesBtn.addEventListener('click', () => { try { imgFileInput.click(); } catch (e) { /* ignore */ } });
+      imgFileInput.addEventListener('change', () => {
+        const fs = imgFileInput.files && imgFileInput.files.length ? imgFileInput.files : null;
+        if (fs) setImgPool(fs);
+        try { imgFileInput.value = ''; } catch (e) { /* ignore */ }
+      });
+    }
     // URL ảnh trên trang hay là bản thu nhỏ (_thumb) → gỡ hậu tố về ảnh GỐC
     const originalImgUrl = (u) => String(u || '').split('?')[0].replace(/_thumb(\.[a-z0-9]+)$/i, '$1');
     const setImgUrl = (url, name) => {
       const clean = originalImgUrl(url);
       if (!clean) return;
+      clearImgPool(); // [v1.93.12.39] chọn ảnh trên trang ⇒ xóa pool ảnh tải lên
       clearQrSelection();
       if (state.image && state.image.file && state.image.url) { try { URL.revokeObjectURL(state.image.url); } catch (e) { /* ignore */ } }
       state.image = { file: null, url: clean, name: name || 'ảnh trên trang', w: 0, h: 0, web: true };
@@ -16096,15 +16207,21 @@
         const editable = t && (t.tagName === 'TEXTAREA' || t.tagName === 'INPUT' || t.isContentEditable);
         if (editable && !(t && t.id === PANEL_ID)) return;
         let file = null;
+        const pasteFiles = []; // [v1.93.12.39] dán nhiều file ảnh cùng lúc (Explorer Ctrl+C) ⇒ pool
         for (let i = 0; i < items.length; i++) {
           const it = items[i];
           if (it && it.kind === 'file' && it.type && it.type.indexOf('image/') === 0) {
-            file = it.getAsFile();
-            if (file) break;
+            const pf = it.getAsFile();
+            if (pf) { pasteFiles.push(pf); if (!file) file = pf; }
           }
         }
         if (!file) return; // clipboard không có ảnh → paste chữ bình thường
         e.preventDefault();
+        if (pasteFiles.length > 1) {
+          setImgPool(pasteFiles.map((pf) => { try { return pf.name ? pf : new File([pf], 'clipboard.png', { type: pf.type || 'image/png' }); } catch (e3) { return pf; } }));
+          logLine('📷 Đã dán pool ' + Math.min(pasteFiles.length, POOL_MAX) + ' ảnh từ clipboard — mỗi chat random 1 ảnh');
+          return;
+        }
         if (!file.name) {
           // bitmap copy (screenshot) thường không có tên file
           try { file = new File([file], 'clipboard.png', { type: file.type || 'image/png' }); } catch (e2) { /* giữ file gốc */ }
