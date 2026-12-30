@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.41-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.42-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.41-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.42-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -9346,20 +9346,24 @@
       wallGuard.triggered = true;
       wallGuard.atTrip = { concluded, delivered: dOk, sockRej: dSock, apiRej: dApi, total: totalChats };
       wallGuard.atTrip.cause = winCollapsed ? 'window' : 'full'; // [v1.93.12.39]
+      // [v1.93.12.42] THEO YÊU CẦU NGƯỜI DÙNG (30/12): KHÔNG tự dừng lượt vì tường nữa — chỉ ghi nhận
+      // (cờ triggered để báo 1 lần + dòng TỔNG HỢP làm bằng chứng) rồi return false để cổng wave
+      // nạp tiếp tới hết danh sách. Bấm Dừng tay vẫn dừng như cũ. Muốn bật lại tự dừng: đặt lại
+      // state.stopRequested = true + fireStopSignal() + return true tại điểm này (đúng bản .41).
       logLine((winCollapsed
-        ? '🔴 TƯỜNG GIỮA LƯỢT — 100 ca kết luận gần nhất giao 0 (socket từ chối ' + dSock + ' · API từ chối ' + dApi + '). '
-        : '🔴 TƯỜNG REJECT — Facebook đang chặn gửi toàn cục cho lượt này (socket từ chối ' + dSock
+        ? '⚠ TƯỜNG GIỮA LƯỢT — 100 ca kết luận gần nhất giao 0 (socket từ chối ' + dSock + ' · API từ chối ' + dApi + '). '
+        : '⚠ TƯỜNG REJECT — Facebook đang chặn gửi toàn cục cho lượt này (socket từ chối ' + dSock
         + ' · API từ chối ' + dApi + ' · giao thành công ' + dOk + ' sau ' + concluded + ' ca kết luận). ')
-        + 'Đã giao ' + dOk + '/' + concluded + ' ca kết luận từ đầu lượt. DỪNG nạp thêm chat mới để không đốt thêm lệnh vào tường — phần chat chưa gửi sẽ không bị tính lỗi (lượt sau gửi lại từ sổ SÓT botfake_missed_v1). '
-        + 'Nghỉ một lúc rồi gửi lại.');
-      state.stopRequested = true;
-      try { fireStopSignal(); } catch (eFs) { /* ignore */ }
-      return true;
+        + 'Đã giao ' + dOk + '/' + concluded + ' ca kết luận từ đầu lượt. Theo yêu cầu: KHÔNG tự dừng lượt — vẫn gửi tiếp tới hết danh sách.');
+      return false;
     } catch (eWg) { return false; }
   }
   // [v1.93.12.41] Phân biệt 'dừng vì TƯỜNG' (WALLWIN/v1 cắt lượt) với 'bấm Dừng tay': cả hai cùng
   // đặt state.stopRequested, nhưng chat bị cắt dở vì tường là CHƯA GỬI XONG — phải để sổ SÓT
   // thu thập (lượt sau gửi lại), không chốt ❌ như lô 12:03 .36 (hàng nghìn ca ❌ 'Đã dừng').
+  // [v1.93.12.42] WALLWIN đã bỏ tự dừng lượt (xem wallGuardTripCheck) nên wallStopNow() không còn
+  // kích hoạt theo đường tường; chỉ còn ý nghĩa khi bấm Dừng tay giữa lúc page đang gắn cờ tường
+  // thì chat bù dở vào sổ SÓT thay vì chốt ❌.
   function wallStopNow() {
     try { return !!(wallGuard.triggered && wallGuard.armRunSeq === runSeq); } catch (eWs) { return false; }
   }
@@ -10068,7 +10072,7 @@
     if (done) {
       if (!batchStats.finalLogged) {
         batchStats.finalLogged = true;
-        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel + (sendDiag.fbDirectOk ? ' · 🚀 FB-direct thay Ext quá tải: giao ' + sendDiag.fbDirectOk + '/' + (sendDiag.fbDirectTry || sendDiag.fbDirectOk) + ' ca' : '') + (wallGuard.triggered ? ' · 🔴 TƯỜNG REJECT: dừng sớm sau ~' + wallGuard.atTrip.concluded + ' ca kết luận (giao ' + wallGuard.atTrip.delivered + ') — ~' + Math.max(0, c.total - wallGuard.atTrip.concluded) + ' chat chưa gửi, không tính lỗi; nghỉ rồi gửi lại' : ''));
+        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel + (sendDiag.fbDirectOk ? ' · 🚀 FB-direct thay Ext quá tải: giao ' + sendDiag.fbDirectOk + '/' + (sendDiag.fbDirectTry || sendDiag.fbDirectOk) + ' ca' : '') + (wallGuard.triggered ? ' · ⚠ TƯỜNG: phát hiện sau ~' + wallGuard.atTrip.concluded + ' ca kết luận (giao ' + wallGuard.atTrip.delivered + ' · socket từ chối ' + wallGuard.atTrip.sockRej + ' · API từ chối ' + wallGuard.atTrip.apiRej + ') — KHÔNG tự dừng lượt theo yêu cầu, vẫn gửi tiếp tới hết danh sách' : ''));
       }
       markSendIdleIfSettled();
     }
@@ -12516,7 +12520,7 @@
           const slice = g.list.slice(i, i + WAVE_SIZE);
           const cap = computeMainSlotCap(WAVE_MAIN_TOTAL_CAP).cap;
           await runPool(slice, async c => {
-            wallGuardTripCheck(totalAll); // [v1.93.12.37] tường reject ⇒ dừng nạp lượt mới (đặt stopRequested cho cả vòng)
+            wallGuardTripCheck(totalAll); // [v1.93.12.42] tường reject ⇒ chỉ ghi nhận + báo 1 lần, KHÔNG dừng lượt theo yêu cầu người dùng
             if (ownerRun !== runSeq || state.stopRequested) return;
             try { return await sendOneAndLog(c, g.text, { wave200Mode: true }); }
             catch (e) { return settleInternalError(c, e); }
