@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.60-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.61-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.60-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.61-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -10884,6 +10884,16 @@
     // hoặc đang cứu ca Socket mất ACK thì global_id trong cache/GET /messages vẫn hoàn toàn hợp lệ!
     const isNoAckRescue = /mất ACK/i.test(String(why || ''));
     const isApi551 = /\(#551\)|Người này hiện không có mặt/i.test(String(why || ''));
+    /* [v1.93.12.61] Chuỗi chỉ còn mỗi Ext (API cắt vì ngoài cửa sổ; Socket đã từ chối 1 lần vì lý do chung) =>
+     * thêm Socket làm lần thử CUỐI sau Ext: reject generic có thể chỉ là FB bóp nhịp lúc cao điểm — tới
+     * lượt Socket thử lại thì nhịp đã giãn, và khi Ext chặn cả trang thì Socket là lối song song duy
+     * nhất còn lại thay vì dồn toàn bộ vào một adapter tuần tự. KHÔNG áp cho ca mất-ACK (tin có thể
+     * đã đi — cấm bắn lại Socket). Khách chết thật (recipientUnavailable) đã chốt ở tầng settleSocketResult. */
+    let socketRetryTail = false;
+    if (remaining.length === 1 && remaining[0] === 'ext' && triedCh.indexOf('socket') > -1 && !isNoAckRescue && conv.type !== 'comment') {
+      remaining.push('socket');
+      socketRetryTail = true;
+    }
     const hadDirectFail = !isNoAckRescue && (triedCh.indexOf('ext') > -1 || triedCh.indexOf('socket') > -1 || done.length > 0);
     const delay = hadDirectFail ? (150 + Math.min(buRetrySeq++, 6) * BU_SPREAD_MS) : BU_RETRY_EXT_MS;
     // [v1.92.34] Gộp theo lý do như mọi dòng khác (lô 13:38 in 23 dòng ⏳ gần trùng nhau).
@@ -10927,9 +10937,11 @@
           await realsimBeforeRetryChannel(conv, buCtx);
         }
         const pid = (buCtx.full && (buCtx.full.page_id || buCtx.full.pageId)) || conv.pageId || String(conv.id || '').split('_')[0];
-        const ordered = (remaining.length > 1)
-          ? pickBestDirectOrder(conv, pid, buCtx, remaining)
-          : remaining.slice();
+        const ordered = socketRetryTail
+          ? ['ext', 'socket'] // v1.93.12.61 Socket là lần thử cuối sau Ext — không cho pickBestDirectOrder đảo lên đầu (vừa thử lại ngay)
+          : (remaining.length > 1)
+            ? pickBestDirectOrder(conv, pid, buCtx, remaining)
+            : remaining.slice();
         const ch = ordered.find((c) => triedCh.indexOf(c) < 0 && done.indexOf(c) < 0) || remaining[0];
         done.push(ch);
         const r = (ch === 'ext')
