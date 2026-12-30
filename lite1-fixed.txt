@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.44-w200.127-nolock-quota-realsim-wallwin
+// @version      1.93.12.45-w200.127-nolock-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM — mô phỏng tiến trình gửi thật của Pancake (mở hội thoại, API/Extension/Socket đúng thứ tự app, fill_admin_name/update_global_id/sync_conversation, check_inbox/contents-touch).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.44-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.45-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -13815,6 +13815,70 @@
         if (nm && String(nm) !== String(c.id)) nameById[c.id] = String(nm);
       });
     } catch (eNm) { /* ignore */ }
+    /* [v1.93.12.45] LỌC THẺ CHỐT/CHẶN NGAY TRƯỚC KHI BẮN (API chính chủ Pancake): tải lại các chat
+     * đang dính thẻ tên chứa “chốt”/“chặn” bằng forceTags (server lọc sẵn) rồi loại khỏi targets
+     * — sale có thể vừa gắn thẻ sau lúc quét. Lỗi tải -> dự phòng lọc theo row.tags đã có.
+     * Chỉ LOẠI các chat đó, KHÔNG dừng lượt (đúng lệnh nowall). Kèm kiểm tra nhanh token nhập tay. */
+    try {
+      const manualTokPre = getManualApiToken();
+      if (manualTokPre) {
+        try {
+          let pidPre = '';
+          try { pidPre = (typeof nativeListPageIdFromRoute === 'function' && nativeListPageIdFromRoute()) || (typeof pageIdFromLocation === 'function' && pageIdFromLocation()) || ''; } catch (e) { /* ignore */ }
+          if (pidPre) {
+            const ctlPre = (typeof AbortController === 'function') ? new AbortController() : null;
+            const toPre = ctlPre ? setTimeout(() => { try { ctlPre.abort(); } catch (e) { /* ignore */ } }, 10000) : null;
+            const resPre = await fetch(apiBase() + '/v1/pages/' + encodeURIComponent(pidPre) + '/conversations?access_token=' + encodeURIComponent(manualTokPre) + '&cursor_mode=true&from_platform=web&mode=OR&tags=%22ALL%22&except_tags=%5B%5D', { credentials: 'include', signal: ctlPre ? ctlPre.signal : undefined });
+            if (toPre) clearTimeout(toPre);
+            logLine(resPre.ok
+              ? '🔑 API token nhập tay: hợp lệ (HTTP ' + resPre.status + ') — đường API dùng token này trong lượt.'
+              : '⚠ API token nhập tay bị API từ chối (HTTP ' + resPre.status + ') — kiểm tra lại token, hoặc bấm Xóa để về token phiên (lượt vẫn chạy).');
+          }
+        } catch (ePre) { logLine('⚠ Chưa kiểm tra được API token nhập tay (' + ((ePre && ePre.message) || ePre) + ') — lượt vẫn chạy.'); }
+      }
+      if (state.stopRequested) throw new Error('__stopped__');
+      await fetchPageTagDefs();
+      const blockTagIds = Array.from(tagDefsCache.entries())
+        .filter(([, nm]) => /chốt|chặn/i.test(String(nm || '')))
+        .map(([id]) => id);
+      if (blockTagIds.length && targets.length) {
+        logLine('🏷 Đang kiểm tra thẻ chốt/chặn (' + blockTagIds.length + ' thẻ: ' + blockTagIds.map((id) => tagDefsCache.get(id) || ('#' + id)).join(', ') + ') bằng API Pancake…');
+        let blockedIds = null;
+        try {
+          const bt = await loadListViaApi(null, { forceTags: blockTagIds });
+          if (bt && bt.ok && Array.isArray(bt.rows)) blockedIds = new Set(bt.rows.map((r) => String(r.id)));
+        } catch (e) { /* ignore */ }
+        if (!blockedIds) {
+          blockedIds = new Set(targets.filter((m) => Array.isArray(m.tags) && m.tags.some((x) => blockTagIds.indexOf(String(x)) > -1)).map((m) => String(m.id)));
+          if (blockedIds.size) logLine('⚠ Tải theo thẻ lỗi — dùng thẻ đã có trong danh sách để loại ' + blockedIds.size + ' chat chốt/chặn.');
+        }
+        if (blockedIds && blockedIds.size) {
+          const beforeN = targets.length;
+          const removedNames = [];
+          targets = targets.filter((m) => {
+            if (blockedIds.has(String(m.id))) { if (removedNames.length < 4) removedNames.push(m.name || m.id); return false; }
+            return true;
+          });
+          if (targets.length < beforeN) {
+            logLine('🏷 Loại ' + (beforeN - targets.length) + ' chat đã gắn thẻ chốt/chặn — KHÔNG gửi lượt này' + (removedNames.length ? ' (vd: ' + removedNames.join(', ') + ')' : '') + '.');
+          }
+          if (!targets.length) { logLine('🏷 Toàn bộ chat đã chọn đều gắn thẻ chốt/chặn — lượt này không có gì để gửi.'); throw new Error('__stopped__'); }
+        }
+      }
+      if (state.stopRequested) throw new Error('__stopped__');
+    } catch (eTagPre) {
+      if (eTagPre && eTagPre.message === '__stopped__') {
+        state.sending = false;
+        try { batchStats.active = false; } catch (e) { /* ignore */ }
+        try { unfreezeSendChecklist(); } catch (e) { /* ignore */ }
+        try { reportExtJob({ phase: 'idle' }); } catch (e) { /* ignore */ }
+        try { stopKeepAliveAudio(); } catch (e) { /* ignore */ }
+        try { if (typeof stopPeerPresence === 'function') stopPeerPresence(); } catch (e) { /* ignore */ }
+        render();
+        return;
+      }
+      logLine('⚠ Kiểm tra thẻ chốt/chặn lỗi (' + ((eTagPre && eTagPre.message) || eTagPre) + ') — vẫn gửi như cũ.');
+    }
     try { deadRecheckQueue.length = 0; } catch (eDq) { /* ignore */ }
     /* ═══ [v1.93.12.2] SỔ KẾT LUẬN PHẢI XOÁ MỖI LƯỢT — ĐANG RÒ SANG LƯỢT SAU ═══
      * `deliveredIds` / `finalFailedIds` / `uncertainIds` khai báo với chú thích "trong lượt này"
