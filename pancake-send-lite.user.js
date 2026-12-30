@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.67-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.68-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.67-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.68-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6291,8 +6291,25 @@
       sendDiag.fbMercuryTry = (sendDiag.fbMercuryTry || 0) + 1;
       const t0 = Date.now();
       let r = null;
-      try { r = await fbMercurySend(String(pageId), String(gid), String(text || ''), imagesArg); }
+      try {
+        r = await fbMercuryLane(async () => {
+          /* [v1.93.12.68] CẦU DAO NHÓM CHẾT TẠI ĐIỂM LẤY KHỎI HÀNG: ca bù tới đây được lấy
+           * lần lượt theo giới hạn đồng thời của làn — chuỗi 1545041 đã kịp hình thành
+           * ở các ca hoàn tất trước, nên kiểm tra tại đây mới cắt được phần còn lại
+           * đang xếp hàng (điểm kiểm tra ở khâu phát lệnh không cắt được vì cả lô đã
+           * qua đó khi bộ đếm còn 0). */
+          if (ctx && ctx.isBuRetry && (buDeadStreak[pageId] || 0) >= BU_DEAD_STREAK_LIMIT) {
+            return { breakerSkip: true };
+          }
+          return fbMercurySend(String(pageId), String(gid), String(text || ''), imagesArg);
+        });
+      }
       catch (eB) { return null; }
+      if (r && r.breakerSkip) {
+        try { noteFbRejected(conv.id, 'Cầu dao nhóm chết: FB liên tục báo người nhận không có mặt'); } catch (eFb2) { /* ignore */ }
+        return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, error: 'FB liên tục báo người nhận không có mặt (mã 1545041) — bỏ qua Extension cho nhanh' };
+      }
+      if (r && !r.ok && r.error === 'Đã dừng') return null; // [v1.93.12.68] làn xả hàng lúc dừng lượt — rơi về đường cũ thay vì chốt maybe oan
       const lat = Date.now() - t0;
       if (r && (r.sessionPre || r.sessionKind)) return null; // [v1.93.12.56] chưa bắn được qua FB-mercury
       // (mất phiên/lỗi mạng/rate-limit — Facebook đã trả lời nên tin chắc chắn chưa đi) ⇒ Ext xử lý như cũ, không chốt chết chat
@@ -8297,6 +8314,12 @@
     return !busy();
   }
   const extPrepLane = makeLane(PREP_PARALLEL_EXT);
+  /* [v1.93.12.68] Làn FB-mercury (6 đồng thời ~= trần kết nối h1.1 của trình duyệt tới
+   * facebook.com): trước đây mọi lệnh mercury bắn song song không giới hạn phía bot,
+   * trình duyệt tự xếp hàng ở tầng kết nối (~1 ca/s thoát) — cầu dao nhóm chết đặt ở
+   * khâu phát lệnh thành vô ích vì cả lô đã qua điểm kiểm tra khi bộ đếm còn 0. Qua làn
+   * này, mỗi ca được kiểm tra cầu dao ngay lúc lấy khỏi hàng (xem tryFbMercurySubstitute). */
+  const fbMercuryLane = makeLane(6);
   const extSendLane = makeAdaptiveLane(BUS_PARALLEL_EXT, EXT_SEND_MIN, EXT_SEND_MAX);
   const extLane = extPrepLane;
 
