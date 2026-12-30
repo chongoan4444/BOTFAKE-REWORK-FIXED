@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.37-safe-api-liveclip-fast-quota
-// @description  BOTFAKE — Wave tối đa 200, API chờ xác nhận, giới hạn tải, Clipboard tự cập nhật khi tab có tiêu điểm; đọc mới trước khi xác nhận gửi; không lưu sổ tiến độ.
+// @version      1.93.12.38-safe-api-liveclip-fast-quota-realsim
+// @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
 // @match        https://pages.fm/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.37-SAFE-API-LIVECLIP-FAST-QUOTA'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.38-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -2480,6 +2480,146 @@
 
   // nạp dữ liệu chat (ad_clicks + global_id) đúng request app khi mở chat. force=true → nạp ngay
   // cả khi chat có vẻ trong 24h (khi Ext/Socket cần global_id). Cache theo chat — CHỈ gọi mạng khi thật sự cần.
+  /* [realsim] TIẾN TRÌNH GỬI THẬT CỦA APP (bundle _app + HAR batmesss/guianh1/network-log13):
+   *  - Mở hội thoại: app bắn đồng loạt recent_orders + load_shop_page_customers + GET messages
+   *    (user_view=true&is_new_api=true&separate_pos=true) + customer_info.
+   *  - Extension/Socket gửi thành công → onSuccess của app gọi fill_admin_name{timestamp}
+   *    (+ update_global_id khi học được gid mới ở Ext, + sync_conversation sau cả lượt).
+   *  - API lỗi dứt khoát (#551/#10 — server khẳng định chưa gửi): fill_admin_name +
+   *    update_global_id rồi mới bắn kênh kế tiếp, mỗi kênh đúng 1 lần (HAR batmesss).
+   *  Bản .33 đã bỏ fill_admin_name từ v1.93.12.5 (bắn thẳng chen connection pool ⇒ ACK socket
+   *  muộn). Nay khôi phục qua sideEffectLane chạy nền (8 luồng, KHÔNG chặn đường gửi), chống
+   *  trùng theo lượt bằng realsimDone — mỗi chat đúng 1 lần fill + 1 lần sync trong 1 lượt. */
+  const realsimDone = new Set();
+  const realsimTouchByPage = new Map(); // pageId -> Set(content_id ảnh đã dùng) cho contents/touch cuối đợt
+  function realsimPageIdOf(conv) {
+    return String((conv && (conv.pageId || conv.page_id)) || ((conv && conv.id) || '').split('_')[0] || '');
+  }
+  function realsimOnce(key) {
+    const k = runSeq + '|' + key;
+    if (realsimDone.has(k)) return false;
+    if (realsimDone.size > 40000) realsimDone.clear();
+    realsimDone.add(k);
+    return true;
+  }
+  function realsimNoteTouchIds(pageId, photo) {
+    try {
+      const pid = String(pageId || '');
+      if (!pid || !photo) return;
+      const items = normalizePhotoItems(photo);
+      if (!items.length) return;
+      let set = realsimTouchByPage.get(pid);
+      if (!set) { set = new Set(); realsimTouchByPage.set(pid, set); }
+      items.forEach((x) => { if (x && x.id) set.add(String(x.id)); });
+    } catch (e) { /* ignore */ }
+  }
+  function realsimFillAdminName(conv, opts) {
+    const o = opts || {};
+    try {
+      const cid = conv && conv.id;
+      const pid = realsimPageIdOf(conv);
+      if (!cid || !pid) return Promise.resolve(false);
+      if (o.preRetry) { if (!realsimOnce(cid + '|fillpre')) return Promise.resolve(false); }
+      else if (!realsimOnce(cid + '|fill')) return Promise.resolve(false);
+      const tok = getToken();
+      if (!tok) return Promise.resolve(false);
+      const tsRaw = Number(o.ts);
+      const ts = isFinite(tsRaw) && tsRaw > 0 ? Math.round(tsRaw) : Date.now();
+      const url = apiBase() + '/v1/pages/' + pid + '/conversations/' + encodeURIComponent(cid)
+        + '/messages/fill_admin_name?access_token=' + encodeURIComponent(tok);
+      const body = JSON.stringify({ timestamp: ts, need_remove_lock_crawl_fb_messages: !!o.product });
+      const job = () => fetchT(url, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        credentials: 'include', body: body,
+      }, 8000).then(() => true).catch(() => false);
+      return sideEffectLane(job).catch(() => false);
+    } catch (e) { return Promise.resolve(false); }
+  }
+  function realsimSyncConversation(conv) {
+    try {
+      const cid = conv && conv.id;
+      const pid = realsimPageIdOf(conv);
+      if (!cid || !pid) return Promise.resolve(false);
+      if (!realsimOnce(cid + '|sync')) return Promise.resolve(false);
+      const tok = getToken();
+      if (!tok) return Promise.resolve(false);
+      const url = apiBase() + '/v1/pages/' + pid + '/conversations/' + encodeURIComponent(cid)
+        + '/sync_conversation?access_token=' + encodeURIComponent(tok);
+      const job = () => fetchT(url, {
+        method: 'POST', headers: { Accept: 'application/json' }, credentials: 'include',
+      }, 8000).then(() => true).catch(() => false);
+      return sideEffectLane(job).catch(() => false);
+    } catch (e) { return Promise.resolve(false); }
+  }
+  function realsimUpdateGlobalId(conv, gid) {
+    try {
+      const cid = conv && conv.id;
+      const pid = realsimPageIdOf(conv);
+      const g = String(gid || '');
+      if (!cid || !pid || !g) return Promise.resolve(false);
+      if (!realsimOnce(cid + '|upd')) return Promise.resolve(false);
+      const full = peekConv(conv) || conv;
+      const fId = (full && full.from && full.from.id) || conv.fromPsid || '';
+      const tok = getToken();
+      if (!fId || !tok) return Promise.resolve(false);
+      const url = apiBase() + '/v1/pages/' + pid + '/customers/' + encodeURIComponent(fId)
+        + '/update_global_id?access_token=' + encodeURIComponent(tok);
+      const body = JSON.stringify({ global_id: g, conversation_id: cid, source: 'send_inbox', version: 1 });
+      const job = () => fetchT(url, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        credentials: 'include', body: body,
+      }, 8000).then(() => true).catch(() => false);
+      return sideEffectLane(job).catch(() => false);
+    } catch (e) { return Promise.resolve(false); }
+  }
+  async function realsimBeforeRetryChannel(conv, ctx) {
+    // Sau khi API khẳng định tin chưa đi: fill_admin_name + update_global_id rồi mới bắn kênh kế
+    // (đúng HAR batmesss). Trần chờ 1,8s: fill ở HAR chỉ ~20-40ms khi làn rảnh — không để hàng
+    // đợi side-effect giữ nhịp fallback lâu hơn thế; việc phụ tiếp tục chạy nền sau trần.
+    try {
+      if (state.stopRequested) return;
+      const jobs = [realsimFillAdminName(conv, { preRetry: true })];
+      const gid = ctx && ctx.gid && !ctx.gidFromPsid ? String(ctx.gid) : '';
+      if (gid) jobs.push(realsimUpdateGlobalId(conv, gid));
+      await Promise.race([
+        Promise.all(jobs),
+        new Promise((res) => setTimeout(res, 1800)),
+      ]);
+    } catch (e) { /* việc phụ — không chặn đường fallback */ }
+  }
+  function realsimPostSuccess(conv, channel) {
+    try {
+      if (!conv || !conv.id) return;
+      if (channel === 'ext' || channel === 'socket') {
+        realsimFillAdminName(conv, {});
+        realsimSyncConversation(conv);
+      }
+    } catch (e) { /* ignore */ }
+  }
+  // Bộ ba mở-hội-thoại của app bắn đồng loạt cùng GET messages (HAR batmesss #1-#4).
+  // recent_orders/customer_info chỉ là dữ liệu sidebar của UI — bắn cho giống tiến trình
+  // mở chat thật, kết quả bỏ qua; load_shop_page_customers có thể nạp gid thật vào entry.
+  function realsimOpenSideJobs(pid, cid, custId) {
+    const jobs = [];
+    try {
+      const tok = getToken();
+      const q = tok ? ('?access_token=' + encodeURIComponent(tok)) : '';
+      const base = apiBase() + '/v1/pages/' + pid + '/conversations/' + encodeURIComponent(cid);
+      const hdr = { Accept: 'application/json, text/plain, */*' };
+      jobs.push(fetchT(base + '/messages/load_shop_page_customers' + q, { method: 'POST', headers: hdr, credentials: 'include' }, 6000)
+        .then((r) => r.json().catch(() => null)).catch(() => null));
+      if (custId) {
+        jobs.push(fetchT(base + '/messages/recent_orders?customer_id=' + encodeURIComponent(custId) + (tok ? '&access_token=' + encodeURIComponent(tok) : ''), { headers: hdr, credentials: 'include' }, 6000)
+          .then(() => null).catch(() => null));
+      }
+      jobs.push(fetchT(base + '/messages/customer_info' + q, { headers: hdr, credentials: 'include' }, 6000)
+        .then(() => null).catch(() => null));
+    } catch (e) { /* ignore */ }
+    return jobs;
+  }
+
   async function ensureConvCtx(conv, opts) {
     const o = opts || {};
     const cid = conv && conv.id;
@@ -2586,7 +2726,23 @@
           + '/conversations/' + encodeURIComponent(cid)
           + '/messages?customer_id=' + encodeURIComponent(custId)
           + '&user_view=true&is_new_api=true&separate_pos=true';
+        const _openJobs = realsimOpenSideJobs(pid, cid, custId);
         const res = await fetchJson(url, 2, { timeoutMs: 10000 });
+        const _openDone = await Promise.allSettled(_openJobs);
+        try {
+          const _shop = _openDone[0] && _openDone[0].value;
+          const _custs = _shop && (_shop.customers || (_shop.data && _shop.data.customers));
+          if (!entry.gid && _custs && typeof _custs === 'object') {
+            const _suf = String(cid).split('_').slice(1).join('_');
+            Object.keys(_custs).forEach((kk) => {
+              const t = _custs[kk];
+              if (!entry.gid && t && t.global_id && String(t.fb_id || '') === _suf) {
+                entry.gid = String(t.global_id);
+                entry.gidSource = 'load_shop';
+              }
+            });
+          }
+        } catch (eRS) { /* ignore */ }
         const latencyMs = Date.now() - fetchStartedAt;
         if (res.ok && res.data && res.data.success !== false) {
           const j = res.data;
@@ -3106,6 +3262,7 @@
     // Không ép cờ điều kiện; chỉ dùng kết quả kiểm tra đủ điều kiện thật ở trên.
 
     const items = normalizePhotoItems(photo);
+    realsimNoteTouchIds(pageId, photo); // [realsim] góp content_id cho contents/touch cuối đợt như app
     if (items.length > 1) {
       const fbIds = (Array.isArray(photo.fbIds) && photo.fbIds.length >= items.length)
         ? photo.fbIds.slice(0, items.length)
@@ -4846,6 +5003,7 @@
   // Nhưng nếu fbId vừa tạo ra mà CHƯA TỪNG BẮN (nằm trong spareFbIdPool[pageId]), lấy dùng ngay ở 0ms!
   function uploadOneTimePhoto(pageId, photo, convId, ctx, forceFresh) {
     if (!photo) return Promise.resolve(null);
+    realsimNoteTouchIds(pageId, photo); // [realsim] góp content_id cho contents/touch cuối đợt như app
     // NHIỀU ẢNH (câu nhanh Alt+Q có ≥2 ảnh): bind cả mảng fbIds trong 1 lượt /contents/facebook
     // (đúng guianh1.har: 2 content_ids → 2 fb_ids trong ~30ms). fbIds của chat này giữ ở
     // ctx.nonReusableFbIds — tách hẳn fbId đơn của đường 1 ảnh bên dưới.
@@ -6389,8 +6547,14 @@
       const pageId = (conv && (conv.pageId || conv.page_id)) || String((conv && conv.id) || '').split('_')[0];
       const cid = conv && conv.id;
       if (!pageId) return;
-      /* [v1.93.12.5] ĐÃ BỎ fill_admin_name (1 POST/chat ⇒ 8 558 request phụ/lô chen vào
-       * connection pool của Socket ⇒ ACK về muộn hàng loạt). Chỉ còn 2 request per-page cuối lô. */
+      /* [v1.93.12.34-realsim] KHÔI PHỤC fill_admin_name + sync_conversation như onSuccess của app
+       * (chỉ khi kênh thắng là Extension/Socket — API thành công app KHÔNG gọi fill). Chạy nền qua
+       * sideEffectLane nên không chen connection pool như bản tiền-.5; chống trùng 1 lần/chat/lượt
+       * bằng realsimDone nên các điểm gọi chồng nhau (settle socket + sendOneAndLog...) không lặp. */
+      if (!o.perPage && cid) {
+        const chReal = o.sendBy || deliveredIds[cid] || '';
+        if (chReal === 'ext' || chReal === 'socket') realsimPostSuccess(conv, chReal);
+      }
       if (o.perPage) {
         fetch(apiBase() + '/v1/pages/' + pageId + '/check_inbox?', {
           method: 'POST', headers: { Accept: 'application/json' }, credentials: 'include',
@@ -6399,7 +6563,7 @@
           method: 'POST',
           headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ content_ids: [] }),
+          body: JSON.stringify({ content_ids: (() => { try { const setT = realsimTouchByPage.get(String(pageId)); const ids = setT ? Array.from(setT) : []; if (setT) setT.clear(); return ids; } catch (eT) { return []; } })() }), // [realsim] app touch đúng các content_id ảnh đã dùng (HAR batmesss)
         }).catch(() => null);
       }
     } catch (e) { /* việc phụ — không được làm hỏng lô gửi */ }
@@ -10183,6 +10347,11 @@
           return { ch: null, delivered: true };
         }
         await prepareDirectCtx(conv, photo, buCtx);
+        // [realsim] bù sau lỗi API dứt khoát (đã qua cổng chứng minh vắng mặt ở trên): app gọi
+        // fill_admin_name + update_global_id rồi mới bắn kênh kế tiếp (HAR batmesss sau #551).
+        if (triedCh.indexOf('api') > -1 && conv.type !== 'comment') {
+          await realsimBeforeRetryChannel(conv, buCtx);
+        }
         const pid = (buCtx.full && (buCtx.full.page_id || buCtx.full.pageId)) || conv.pageId || String(conv.id || '').split('_')[0];
         const ordered = (remaining.length > 1)
           ? pickBestDirectOrder(conv, pid, buCtx, remaining)
