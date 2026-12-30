@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.44-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.45-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.44-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.45-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -13888,13 +13888,17 @@
     // vào lý do lỗi (98 byte) ⇒ mỗi dòng dài gấp ba mà không thêm thông tin nào so với mã.
     [/\{[^{}]*"e_subcode"\s*:\s*1545041[^{}]*\}/g, '(#1545041) khách không nhận được'],
     [/\{[^{}]*"e_code"\s*:\s*551[^{}]*\}/g, '(#551) không có mặt'],
+    // [v1.93.12.45] Khối retryUsingSocket của Ext bị clip 140 cắt ngang giữa "bloc…" ⇒ không đọc được
+    // blocked_3252001/1390008 = FB CHẶN PAGE (log 12:20 hôm nay). Rút gọn cả khối JSON trước khi clip.
+    [/\{[^{}]*"retryReason"\s*:\s*"blocked_(\d+)"[^{}]*\}/g, '(FB CHẶN PAGE blocked_$1)'],
+    [/\{[^{}]*"retryReason"\s*:\s*"([^"]+)"[^{}]*\}/g, '(ext retryReason:$1)'],
     [/INCORRECT THREAD/gi, 'sai thread (chưa chắc có globalId)'],
   ];
   const compressErr = (str) => {
     let t = String(str == null ? '' : str);
     for (let i = 0; i < ERR_ABBR.length; i++) { t = t.replace(ERR_ABBR[i][0], ERR_ABBR[i][1]); }
     t = t.replace(/\s*\|\s*/g, ' | ').trim(); // chuỗi bị nén hay dính khoảng trắng quanh "|"
-    return clip(t, 140);
+    return clip(t, 180); // [v1.93.12.41] 140 cắt ngang JSON lỗi Ext (blocked_…)
   };
   /* ================== SỔ KIỂM CHỨNG TỪNG CHAT (audit) ==================
    * Yêu cầu: bảng log phải GỌN, NHƯNG khi có ca xác nhận sai gây GỬI LẶP thì phải còn đủ dấu vết
