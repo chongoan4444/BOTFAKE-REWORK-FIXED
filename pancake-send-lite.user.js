@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.54-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.55-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.54-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.55-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5847,6 +5847,9 @@
   const FB_SEND_URL = 'https://www.facebook.com/messaging/send';
   const FB_UPLOAD_URL = 'https://upload.facebook.com/ajax/mercury/upload.php?';
   let fbSessCache = null; // {cfg, at} — phien FB thu hoach, dung lai 30 phut (mau AutoRMKT request_config)
+  let fbSessInflight = null; // single-flight: nhieu chat cung cho 1 lan thu hoach
+  let fbSessFail = null; // {at, error} — cache loi am 2 phut, khoi thu hoach lai moi chat
+  let fbSessOkLogged = false, fbSessFailLogged = false; // log chan doan 1 lan moi trang thai phien
   function fbRandStr(n) {
     const chars = 'abcdefghijklmnorstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890_';
     let out = '';
@@ -5979,13 +5982,12 @@
     Object.assign(cfg, hsiExtra);
     return cfg;
   }
-  async function fbSessionCfg(force) {
-    if (!force && fbSessCache && fbSessCache.cfg && (Date.now() - fbSessCache.at) < 30 * 60 * 1000) return fbSessCache.cfg;
+  async function fbHarvestSession() {
     const urls = ['https://business.facebook.com/latest/inbox/all', 'https://www.facebook.com/'];
     let lastErr = 'chưa tải được trang Facebook';
     for (const u of urls) {
       let res = null;
-      try { res = await fbGmXhr({ method: 'GET', url: u, timeout: 30000 }); }
+      try { res = await fbGmXhr({ method: 'GET', url: u, timeout: 15000 }); }
       catch (e) { lastErr = String((e && e.message) || e); continue; }
       const html = String(res.responseText || '');
       const looksOut = /name=["']email["']|login_form|checkpoint|Đăng nhập Facebook|Log in to Facebook/i.test(html) && !/DTSGInitialData/.test(html);
@@ -5999,11 +6001,35 @@
       if (!/^\d+$/.test(cUser)) { lastErr = 'không lấy được c_user'; continue; }
       const cfg = fbBuildCfg(html, cUser);
       if (!cfg.fb_dtsg || !cfg.c_user) { lastErr = 'thiếu fb_dtsg/c_user'; continue; }
-      fbSessCache = { cfg, at: Date.now() };
       return cfg;
     }
-    fbSessCache = null;
     throw new Error('không lấy được phiên Facebook (' + lastErr + ')');
+  }
+  function fbSessionCfg(force) {
+    if (!force && fbSessCache && fbSessCache.cfg && (Date.now() - fbSessCache.at) < 30 * 60 * 1000) return Promise.resolve(fbSessCache.cfg);
+    if (fbSessInflight) return fbSessInflight; // single-flight: cả đợt wave chỉ thu hoạch 1 lần
+    if (!force && fbSessFail && (Date.now() - fbSessFail.at) < 120000) return Promise.reject(new Error(fbSessFail.error)); // cache lỗi âm 2 phút: khỏi trả tiền thu hoạch mỗi chat
+    fbSessInflight = (async () => {
+      try {
+        const cfg = await fbHarvestSession();
+        fbSessCache = { cfg, at: Date.now() };
+        fbSessFail = null;
+        if (!fbSessOkLogged) {
+          fbSessOkLogged = true; fbSessFailLogged = false;
+          try { logLine('🧭 FB-mercury: đã lấy được phiên Facebook — ca Ext quá tải sẽ thử gửi thẳng qua mercury trước.'); } catch (e) { /* ignore */ }
+        }
+        return cfg;
+      } catch (e) {
+        fbSessCache = null;
+        fbSessFail = { at: Date.now(), error: (e && e.message) || String(e) };
+        if (!fbSessFailLogged) {
+          fbSessFailLogged = true; fbSessOkLogged = false;
+          try { logLine('🧭 FB-mercury: chưa lấy được phiên Facebook (' + fbSessFail.error + ') — tạm bỏ qua mercury, đi đường cũ; tự thử thu hoạch lại sau 2 phút.'); } catch (e2) { /* ignore */ }
+        }
+        throw e;
+      } finally { fbSessInflight = null; }
+    })();
+    return fbSessInflight;
   }
   function fbSessionProblemKind(o) {
     o = o || {};
