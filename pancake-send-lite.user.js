@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.45-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.46-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.45-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.46-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -10469,11 +10469,11 @@
           // KHÔNG lưu gì, KHÔNG lọc gì ở các lượt sau (cơ chế nhớ đã bị xoá ở v1.92.21).
           sendDiag.recipientUnavailable++;
           logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được: '
-            + clip((r && r.error) || 'lỗi không rõ', 90) + ' — khách hiện không nhận được tin (không thử tiếp kênh khác)', '❌', conv.id);
+            + clip((r && r.error) || 'lỗi không rõ', 220) /* [v1.93.12.46] 90 cat ngang JSON blocked_… */ + ' — khách hiện không nhận được tin (không thử tiếp kênh khác)', '❌', conv.id);
         } else {
           if (conv.__extFallback1545) noteExt1545Outcome('blocked');
           logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được: '
-            + clip((r && r.error) || 'lỗi không rõ', 90) + ' — sang kênh kế nếu còn', '❌', conv.id);
+            + clip((r && r.error) || 'lỗi không rõ', 220) /* [v1.93.12.46] 90 cat ngang JSON blocked_… */ + ' — sang kênh kế nếu còn', '❌', conv.id);
           // CHUỖI BÙ: kênh kế CHƯA thử (mỗi kênh đúng 1 lần — không lặp kênh vừa thua)
           scheduleBuRetry(conv, text, photo, name,
             'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được', triedCh.concat([ch]));
