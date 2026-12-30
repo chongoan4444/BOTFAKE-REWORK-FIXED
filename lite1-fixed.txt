@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.66-w200.127-nolock-quota-realsim-wallwin
+// @version      1.93.12.68-w200.127-nolock-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM — mô phỏng tiến trình gửi thật của Pancake (mở hội thoại, API/Extension/Socket đúng thứ tự app, fill_admin_name/update_global_id/sync_conversation, check_inbox/contents-touch).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.66-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.68-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -4940,7 +4940,12 @@
      * nghẽn phát lệnh; (2) làn chính: page đã warm (batch nạp thành công trong phiên này)
      * thì cho 3s thay vì 1,5s. Đếm riêng shortNoGidHit để lượt sau có số thật. */
     const _gidPreloadWarm = !!(pageId && batchGidFetchedPages[pageId]);
-    const shortNoGidWait = !!(isLargeBatch && serverSaysNoGid && GID_NOGID_SHORT_WAIT_MS > 0 && !(ctx && ctx.isBuRetry));
+    /* [v1.93.12.67] BỎ miễn-chờ-ngắn cho đường bù (.63): đo 15:46 — phát lệnh bắn ra trong 10s nhưng
+     * hoàn tất chỉ ~0,65 ca/s vì làn DÒ gid (co về sàn 4) × cửa sổ 10s của đường bù mới là nút
+     * cấp ca, trong khi adapter Ext thật chạy được ~13 lệnh/s (HAR). Nay đường bù cũng chỉ chờ
+     * 1,5s (page warm 3s) cho finder: ra gid thì mercury như cũ, không ra thì Ext thread-only
+     * ngay (thread-only không cần gid — lại là đường duy nhất gửi được ca ngoài cửa sổ). */
+    const shortNoGidWait = !!(isLargeBatch && GID_NOGID_SHORT_WAIT_MS > 0 && (serverSaysNoGid || (ctx && ctx.isBuRetry)));
     if (shortNoGidWait) gidStats.shortNoGidWait++;
     const extWaitMs = shortNoGidWait ? (_gidPreloadWarm ? 3000 : GID_NOGID_SHORT_WAIT_MS) : 10000;
     const wsWaitMs = hasExtFinder ? extWaitMs : (shortNoGidWait ? GID_NOGID_SHORT_WAIT_MS : 6000);
@@ -6967,6 +6972,102 @@
     if (imageIds && typeof imageIds === 'object') Object.entries(imageIds).forEach(([key, value]) => { params.append('image_ids[' + key + ']', String(value)); });
     return params;
   }
+  /* [v1.93.12.68] ĐƯỜNG BUSINESS-DIRECT: bản sao đúng cơ chế Extension gửi FB (class InboxNormal
+   * trong background 0.5.62): POST https://business.facebook.com/messaging/send/ với
+   * request_user_id=pageId + source=source:page_unified_inbox + specific_to_list[0]=fbid:<gid>
+   * (không khoảng trắng) trên PHIEN Business thu hoạch từ inbox của chính page (asset_id=page),
+   * thay vì phiên www của tài khoản admin như mercury hiện tại. Đây là khác biệt khiến Ext gửi
+   * được ca ngoài cửa sổ trong khi mercury-www trả 1545041. Text-only ở bản đầu: có ảnh thì bỏ
+   * qua đường này, rơi xuống Extension như cũ. Mọi kết quả đều phân loại bảo thủ-kiểu-mercury:
+   * thành công rõ (payload, không error) mới tính đã gửi; từ chối rõ ràng mới rơi xuống Ext;
+   * timeout/dữ liệu lạ ⇒ maybe + giữ sendMark + kiểm chứng lịch sử, tuyệt đối không bắn thêm. */
+  const FB_BUSINESS_SEND_URL = 'https://business.facebook.com/messaging/send/';
+  const fbBizSessCache = {}; const fbBizSessInflight = {}; const fbBizSessFail = {};
+  let fbBizOkLogged = false; let fbBizFailLogged = false;
+  async function fbBusinessCfg(pageId) {
+    const pid = String(pageId || '');
+    const hit = fbBizSessCache[pid];
+    if (hit && hit.cfg && (Date.now() - hit.at) < 30 * 60 * 1000) return hit.cfg;
+    if (fbBizSessInflight[pid]) return fbBizSessInflight[pid];
+    const fail = fbBizSessFail[pid];
+    if (fail && (Date.now() - fail.at) < 120000) throw new Error(fail.error);
+    fbBizSessInflight[pid] = (async () => {
+      try {
+        const url = 'https://business.facebook.com/latest/inbox/all?asset_id=' + encodeURIComponent(pid) + '&mailbox_id=' + encodeURIComponent(pid) + '&nav_ref=diode_page_inbox';
+        const res = await fbGmXhr({ method: 'GET', url: url, timeout: 15000 });
+        const html = String(res.responseText || '');
+        const dtsg = fbDigDtsg(html);
+        if (!dtsg) throw new Error('không có fb_dtsg trong HTML business inbox');
+        let actor = '';
+        const m = html.match(/"ACCOUNT_ID"\s*:\s*"(\d+)"/) || html.match(/"ACTOR_ID"\s*:\s*"?(\d{6,})"?/) || html.match(/"c_user"\s*:\s*"?(\d{6,})"?/);
+        if (m) actor = m[1];
+        if (!/^\d+$/.test(actor)) { try { actor = await fbCookieVal('c_user'); } catch (e) { actor = ''; } }
+        if (!/^\d+$/.test(actor)) actor = pid; // context page mà không đọc được actor ⇒ suy ra pageId như Extension
+        const cfg = fbBuildCfg(html, actor);
+        if (!cfg.fb_dtsg) throw new Error('thiếu fb_dtsg business');
+        fbBizSessCache[pid] = { cfg: cfg, at: Date.now() };
+        delete fbBizSessFail[pid];
+        if (!fbBizOkLogged) {
+          fbBizOkLogged = true; fbBizFailLogged = false;
+          try { logLine('🧭 FB-business: đã lấy được phiên Business inbox — ca mercury-www bị từ chối sẽ thử gửi thẳng qua business.facebook.com/messaging/send trước khi rơi xuống Extension.'); } catch (e) { /* ignore */ }
+        }
+        return cfg;
+      } catch (e) {
+        fbBizSessFail[pid] = { at: Date.now(), error: (e && e.message) || String(e) };
+        if (!fbBizFailLogged) {
+          fbBizFailLogged = true; fbBizOkLogged = false;
+          try { logLine('🧭 FB-business: chưa lấy được phiên Business (' + fbBizSessFail[pid].error + ') — bỏ qua đường business, vẫn rơi xuống Extension như cũ.'); } catch (e2) { /* ignore */ }
+        }
+        throw e;
+      } finally { delete fbBizSessInflight[pid]; }
+    })();
+    return fbBizSessInflight[pid];
+  }
+  async function fbBusinessSend(pageId, gid, text) {
+    try {
+      pageId = String(pageId || ''); gid = String(gid || '');
+      if (!pageId || !gid || !text || !String(text).trim()) return { ok: false, sessionPre: true, error: 'FB-business: thiếu pageId/gid/nội dung' };
+      const oldMark = fbMarkGet(fbMarkKey(pageId, gid));
+      if (oldMark && oldMark.at && (Date.now() - oldMark.at) < 10 * 60 * 1000) {
+        return { ok: false, sent: 'maybe', dupMark: true, error: 'FB-business: đã có dấu gửi tới khách này trong 10 phút (sendMark chống trùng) — không bắn lại' };
+      }
+      let cfg = null;
+      try { cfg = await fbBusinessCfg(pageId); } catch (eS) { cfg = null; }
+      if (!cfg || !cfg.fb_dtsg) return { ok: false, sessionPre: true, error: 'FB-business: chưa lấy được phiên Business inbox — rơi về Extension' };
+      sendDiag.fbBusinessTry = (sendDiag.fbBusinessTry || 0) + 1;
+      const params = fbBuildSendParams(gid, pageId, String(text), {}, cfg);
+      params.set('specific_to_list[0]', 'fbid:' + gid); // Extension dùng dạng không khoảng trắng trên endpoint business
+      params.set('specific_to_list[1]', 'fbid:' + pageId);
+      fbMarkSet(pageId, gid, params.get('message_id')); // dấu chống trùng đặt TRƯỚC khi POST
+      let res = null;
+      try {
+        res = await fbGmXhr({ method: 'POST', url: FB_BUSINESS_SEND_URL, headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' }, data: params.toString(), timeout: 30000 });
+      } catch (eT) {
+        return { ok: false, sent: 'maybe', error: 'FB-business không phản hồi (' + ((eT && eT.message) || eT) + ') — giữ dấu sendMark, không bắn lại để tránh trùng' };
+      }
+      const raw = String(res.responseText || '');
+      let parsed = null;
+      try { parsed = JSON.parse(fbStripPrefix(raw)); } catch (e) { /* phân loại phiên vẫn theo raw bên dưới */ }
+      const sk = fbSessionProblemKind({ status: res.status, url: res.finalUrl || FB_BUSINESS_SEND_URL, text: raw, parsed: parsed });
+      if (sk) {
+        fbMarkClear(pageId, gid); // Facebook đã trả lời: khách chắc chắn chưa nhận tin này
+        if (sk !== 'rate') { try { delete fbBizSessCache[pageId]; } catch (e) { /* ignore */ } }
+        return { ok: false, definitive: true, sessionKind: sk, error: 'FB-business: ' + fbSessionProblemMsg(sk) };
+      }
+      if (!parsed) return { ok: false, sent: 'maybe', error: 'FB-business: Facebook trả dữ liệu lạ không đọc được — giữ dấu sendMark, không bắn lại để tránh trùng' };
+      if (res.status >= 200 && res.status < 300 && !parsed.error && parsed.payload) {
+        let mid = '';
+        try { mid = (parsed.payload.actions && parsed.payload.actions[0] && parsed.payload.actions[0].message_id) || ''; } catch (e) { /* ignore */ }
+        return { ok: true, messageId: mid };
+      }
+      fbMarkClear(pageId, gid); // bị từ chối dứt khoát khi chưa nhận gì: bỏ dấu
+      const errMsg = (parsed.error && (parsed.error.message || parsed.errorDescription)) || parsed.errorDescription || 'Facebook từ chối gửi tin nhắn.';
+      const errCode = (parsed.error && typeof parsed.error === 'object' && parsed.error.code) || (typeof parsed.error === 'number' || typeof parsed.error === 'string' ? parsed.error : '');
+      return { ok: false, definitive: true, error: 'FB-business: ' + String(errMsg).slice(0, 300) + (errCode ? ' (mã ' + errCode + ')' : '') };
+    } catch (e) {
+      return { ok: false, sessionPre: true, error: 'FB-business lỗi nội bộ: ' + ((e && e.message) || e) };
+    }
+  }
   async function fbMercurySend(pageId, gid, text, images) {
     try {
       pageId = String(pageId || ''); gid = String(gid || '');
@@ -7109,6 +7210,36 @@
         } catch (eN2) { /* ignore */ }
         if (/1545041|không có mặt|isn't available/i.test(String(r.error || ''))) {
           /* [v1.93.12.66] Mercury 1545041 KHÔNG còn chốt khách chết tại đây. Đo 15:46 vs 15:51 (page 689375157595846): Ext gửi THẬT theo thread cứu 42/42 ca nó chạm tới, trong khi mercury (địa chỉ fbid:gid) + API #551 từ chối ~100% — refusal của mercury/API là từ chối theo cửa sổ/địa chỉ của KÊNH, không phải bằng chứng khách khóa nick. Trả marker để nơi gọi cho rơi xuống lệnh Ext thật (nơi duy nhất phán quyết được); nơi Ext thật không bắn được (breaker/permit) tự chuyển marker thành recipientUnavailable. Không ghi sổ noteFbRejected ở đây nữa để không chặn đường Ext dự phòng của chính nơi gọi. */
+          /* [v1.93.12.68] Mercury-www vừa từ chối 1545041 ⇒ thử ngay đường BUSINESS (actor=Page, đúng
+           * đường Extension gửi) trên làn song song, TRƯỚC khi rơi xuống adapter tuần tự ~1 ca/s.
+           * Chỉ text (ảnh giữ nguyên đường cũ). Từ chối rõ ràng ở business ⇒ giữ marker bên dưới
+           * và rơi xuống Ext thật để phân xử; timeout ⇒ maybe + kiểm chứng, không bắn thêm. */
+          if (!imagesArg && text && String(text).trim()) {
+            let rb = null;
+            try {
+              rb = await fbBusinessLane(async () => {
+                if (ctx && ctx.isBuRetry && (buDeadStreak[pageId] || 0) >= BU_DEAD_STREAK_LIMIT) return { breakerSkip: true };
+                return fbBusinessSend(String(pageId), String(gid), String(text || ''));
+              });
+            } catch (eBiz) { rb = null; }
+            if (rb && rb.breakerSkip) { /* cầu dao Ext-thật đã mở ⇒ giữ marker, nơi gọi chốt theo mercury */ }
+            else if (rb && rb.ok) {
+              sendDiag.fbBusinessOk = (sendDiag.fbBusinessOk || 0) + 1;
+              try {
+                extSendCtl.lastOutcomeOk = true;
+                noteExtSendOutcome('responded', null, lat);
+              } catch (eN) { /* ignore */ }
+              return { ok: true, sent: true, sendBy: 'ext', fbBusiness: true, id: rb.messageId || '' };
+            } else if (rb && rb.sent === 'maybe') {
+              try {
+                extSendCtl.lastOutcomeOk = false;
+                noteExtSendOutcome('timeout', null, lat);
+              } catch (eN) { /* ignore */ }
+              if (!ownLock) { try { scheduleExtTimeoutVerify(conv, text, photo, t0); } catch (eV) { /* ignore */ } }
+              return { ok: false, sent: 'maybe', fbBusiness: true, error: rb.error || 'FB-business không phản hồi — giữ dấu sendMark, không bắn thêm để tránh trùng' };
+            }
+            /* rb definitive/sessionPre/null ⇒ giữ marker bên dưới: rơi xuống Ext thật như cũ */
+          }
           return { ok: false, sent: false, definiteFail: true, fbMercury: true, mercuryRefused1545: true, error: errTxt };
         }
         return { ok: false, sent: false, definiteFail: true, fbMercury: true, error: errTxt };
@@ -7915,8 +8046,8 @@
   const PHOTO_UPLOAD_PARALLEL = 96;
   // Ext finder là đường ĐẮT nhất (đi qua Extension) nhưng cũng là đường duy nhất biết
   // {threadId → globalId} khi HTTP/WS không có. 12 → 20 làn khởi điểm, trần 24 → 32.
-  const GID_EXT_INITIAL = 20;
-  const GID_EXT_MIN = 4;
+  const GID_EXT_INITIAL = 24; // [__TAG__] 20→24: nuôi tốc độ cấp ca cho đường bù (xem shortNoGidWait)
+  const GID_EXT_MIN = 12; // [__TAG__] sàn 4→12: sàn 4 × cửa sổ dò dài = cấp ca ~0,4/s suốt lô (đo 15:46)
   const GID_EXT_MAX = 32;
   const PREP_PARALLEL_EXT = 160;  // số chat chưa có global_id chuẩn bị HTTP/WS song song (không bị chặn bởi gidExtLane)
   // 🔥 [FIX-TỐC-ĐỘ] Ext gửi 48 khởi điểm, adaptive tới 64 — đủ cho ~1000 chat ngoài 24h trong 30s.
@@ -9066,7 +9197,7 @@
            * `GID_EXT_INITIAL = 20` (dòng 5998): làn này KHỞI ĐIỂM ở 20. Nên hồi lên 12 vẫn
            * THẤP HƠN mức bình thường của chính nó ⇒ không mở vùng vận hành mới, không thể
            * tạo tải chưa từng được thiết kế. Muốn nới hơn thì đổi 12 → số khác, có ý thức. */
-          const GID_EXT_QUEUE_RAMP_CAP = 12;
+          const GID_EXT_QUEUE_RAMP_CAP = 24; // [__TAG__] 12→24 = đúng GID_EXT_INITIAL mới: hồi lên tới khởi điểm vốn có, không mở vùng vận hành mới
           /* [v1.92.54] `waitingCount()` LUÔN = 0–2 Ở ĐƯỜNG DÒ ⇒ VÁ 1.92.52 KHÔNG BAO GIỜ CHẠY.
            * Bằng chứng số (lô 13:25 và 13:31, bản 1.92.53): `Ext dò` = **4** suốt CẢ HAI lô
            * (đúng sàn `GID_EXT_MIN`), dù có 138 / 136 ca phải dò. Nếu đường hồi chạy thì làn phải
@@ -9128,7 +9259,8 @@
    * trình duyệt tự xếp hàng ở tầng kết nối (~1 ca/s thoát) — cầu dao nhóm chết đặt ở
    * khâu phát lệnh thành vô ích vì cả lô đã qua điểm kiểm tra khi bộ đếm còn 0. Qua làn
    * này, mỗi ca được kiểm tra cầu dao ngay lúc lấy khỏi hàng (xem tryFbMercurySubstitute). */
-  const fbMercuryLane = makeLane(6);
+  const fbMercuryLane = makeLane(16);
+  const fbBusinessLane = makeLane(16); // [__TAG__] làn gửi business.facebook.com song song — tách khỏi làn mercury-www để hai pool kết nối không chờ nhau // [__TAG__] 6→16: 6 tự đặt dưới trần HTTP/2 của facebook.com; đo 15:51 mercury hoàn tất ~1/s ở làn 6
   const extSendLane = makeAdaptiveLane(BUS_PARALLEL_EXT, EXT_SEND_MIN, EXT_SEND_MAX);
   const extLane = extPrepLane;
 
