@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.53-w200.127-nolock-quota-realsim-wallwin
+// @version      1.93.12.54-w200.127-nolock-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM — mô phỏng tiến trình gửi thật của Pancake (mở hội thoại, API/Extension/Socket đúng thứ tự app, fill_admin_name/update_global_id/sync_conversation, check_inbox/contents-touch).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.53-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.54-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7030,6 +7030,7 @@
   }
   function extLooksSlow() {
     try {
+      if ((extSendCtl.failStreak || 0) >= 3) return true; // [v1.93.12.54] Ext trả lời-hỏng liên tiếp (trang bị chặn): hỏng-nhanh cũng phải thay đường
       if (extSendCtl.timeoutStreak >= 2) return true;
       if (extLatP90() > 8000) return true;
       const lim = extSendLane.getLimit();
@@ -9109,7 +9110,7 @@
   const EXT_SEND_BREAKER_THRESHOLD = 150;
   const EXT_SEND_BREAKER_BASE_MS = 8000;
   const EXT_SEND_BREAKER_MAX_MS = 15000;
-  const extSendCtl = { timeoutStreak: 0, openUntil: 0, openStreak: 0, probeInFlight: false, probeToken: 0, fastStreak: 0,
+  const extSendCtl = { timeoutStreak: 0, failStreak: 0, openUntil: 0, openStreak: 0, probeInFlight: false, probeToken: 0, fastStreak: 0,
     // [v1.92.6] Vòng mẫu độ trễ THẬT của Extension (chỉ ca CÓ phản hồi — ca quá hạn là số
     // liệu bị cắt cụt, đưa vào p90 sẽ tự ru ngủ chính nó). Dùng để suy timeout, xem extTimeoutMs().
     // [v1.92.45] Nay chỉ lấy ca THÀNH CÔNG — ca lỗi trả lời rất nhanh (HAR: p50 0,34–1,0 s) nên
@@ -9240,6 +9241,10 @@
       if (kind === 'responded') {
         // Extension CÓ trả lời (dù thành công hay báo lỗi rõ ràng) = còn sống.
         extSendCtl.timeoutStreak = 0;
+        /* [v1.93.12.54] Chuỗi Ext TRẢ LỜI MÀ HỎNG (blocked_3252001 cả trang...): hỏng-nhanh không làm
+         * timeoutStreak tăng cũng không nuôi p90 (mẫu chỉ lấy ca thành công) ⇒ extLooksSlow() cần cờ
+         * này để FB-mercury bắn trước thay vì chuỗi bù đâm đầu vào Ext bị chặn (log 14:38). */
+        extSendCtl.failStreak = extSendCtl.lastOutcomeOk ? 0 : (extSendCtl.failStreak || 0) + 1;
         /* [v1.92.45] HAI SỬA Ở ĐÂY — cả hai đều bắt nguồn từ network-log.har của làn Ext
          * (90 request của extension Pancake v2 trong lúc tool chạy): 90/90 CÓ phản hồi, p50
          * 0,99 s, max 2,13 s — nhưng 90/90 là LỖI (1545041 ×86, 1545012 ×4, payload null).
