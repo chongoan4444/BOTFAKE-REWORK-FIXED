@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.74-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.75-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -17,6 +17,7 @@
 // @connect      facebook.com
 // @connect      business.facebook.com
 // @connect      upload.facebook.com
+// @connect      upload-business.facebook.com // [1.93.12.70+] upload ảnh đường business-direct (bản .71/.75) — thiếu dòng này GM XHR chết lặng
 // @run-at       document-start
 // @noframes
 // ==/UserScript==
@@ -86,7 +87,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.74-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.75-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -4464,6 +4465,31 @@
       })());
     }
 
+    /* [1.93.12.75] Nhánh dò gid qua Business GraphQL cho ĐƯỜNG BÙ: chạy đua song song WS/Ext-finder thay vì chỉ dựa Ext finder (cũng xếp hàng trong SW sau lệnh gửi) + batch. Đo 20:01: socket giao 0/2678, 2.674 ca bù dồn vào adapter tuần tự ~1 ca/s vì gid không có sẵn (batch chưa về, cache lạnh) — mercury/business-direct đều cần gid để có địa chỉ song song. Business GraphQL đi GM XHR trên làn 16 không qua SW. Trần theo extWaitMs: lần đầu cào doc_id có thể vượt trần — workPromise vẫn chạy nền tới cùng (dedupe in-flight) và saveCache khi tìm thấy nên ca sau hưởng lợi, nhánh này chỉ bỏ lượt chờ thôi. */
+    if (ctx && ctx.isBuRetry && threadId) {
+      raceTasks.push((async () => {
+        try {
+          try { sendDiag.fbBizFindTry = (sendDiag.fbBizFindTry || 0) + 1; } catch (e) { /* ignore */ }
+          const workPromise = (async () => {
+            let cfg = null;
+            try { cfg = await fbBusinessCfg(String(pageId)); } catch (e) { cfg = null; }
+            if (!cfg || !cfg.fb_dtsg) return null;
+            const threadKeyBiz = (full && (full.thread_key || full.threadKey)) || ('t_' + threadId);
+            const found = await fbBusinessLane(async () => fbFindGidViaBusiness(String(pageId), String(threadId), String(threadKeyBiz), cfg));
+            if (found && String(found) !== badGid) {
+              saveCache(found);
+              try { sendDiag.fbBizFindFound = (sendDiag.fbBizFindFound || 0) + 1; } catch (e) { /* ignore */ }
+              if (!settled) { foundSource = 'business'; cleanupRace(false); }
+              return String(found);
+            }
+            return null;
+          })();
+          const capped = await Promise.race([workPromise, sleep(extWaitMs).then(() => null)]);
+          return capped && !settled ? String(capped) : null;
+        } catch (e) { /* ignore */ }
+        return null;
+      })());
+    }
     let gid = raceTasks.length ? await firstNonNull(raceTasks) : null;
     // Khi bấm Dừng, lane resolve {ok:false,error:'Đã dừng'} (OBJECT) thay vì chạy fn —
     // object đó KHÔNG phải global_id: không lọc thì String(gid) = '[object Object]' sẽ bị
@@ -6132,14 +6158,14 @@
     const text = String(parsed.errorSummary || parsed.errorDescription || (parsed.error && parsed.error.message) || '').replace(/\s+/g, ' ').slice(0, 160);
     return code || text ? ' (Facebook' + (code ? ' mã ' + code : '') + (text ? ': ' + text : '') + ')' : '';
   }
-  async function fbUploadImages(pageId, images, cfg) {
+  async function fbUploadImages(pageId, images, cfg, uploadUrl) { // [__V__] uploadUrl: mac dinh www mercury; business-direct truyền upload-business
     const form = new FormData();
     images.forEach((image, index) => {
       const blob = fbDataUrlToBlob(image.dataUrl, image.type);
       form.append('upload_102' + index, blob, String(image.name || ('image_' + (index + 1) + '.jpg')).slice(0, 255));
     });
     let res = null;
-    try { res = await fbGmXhr({ method: 'POST', url: FB_UPLOAD_URL + fbBuildUploadQuery(pageId, cfg), data: form, timeout: 60000 }); }
+    try { res = await fbGmXhr({ method: 'POST', url: (uploadUrl || FB_UPLOAD_URL) + fbBuildUploadQuery(pageId, cfg), data: form, timeout: 60000 }); }
     catch (eT) { const er = new Error('mạng/GM_xmlhttpRequest: ' + ((eT && eT.message) || eT)); er.fbTransport = true; throw er; }
     const raw = String(res.responseText || '');
     let parsed = null;
@@ -6207,6 +6233,7 @@
    * thành công rõ (payload, không error) mới tính đã gửi; từ chối rõ ràng mới rơi xuống Ext;
    * timeout/dữ liệu lạ ⇒ maybe + giữ sendMark + kiểm chứng lịch sử, tuyệt đối không bắn thêm. */
   const FB_BUSINESS_SEND_URL = 'https://business.facebook.com/messaging/send/';
+  const FB_BUSINESS_UPLOAD_URL = 'https://upload-business.facebook.com/ajax/mercury/upload.php?'; // [1.93.12.75] host upload ảnh của Extension
   const fbBizSessCache = {}; const fbBizSessInflight = {}; const fbBizSessFail = {};
   let fbBizOkLogged = false; let fbBizFailLogged = false;
   async function fbBusinessCfg(pageId) {
@@ -6248,10 +6275,12 @@
     })();
     return fbBizSessInflight[pid];
   }
-  async function fbBusinessSend(pageId, gid, text) {
+  async function fbBusinessSend(pageId, gid, text, images) { // [1.93.12.75] images: tin kèm ảnh (upload-business); text trống + có ảnh vẫn gửi được
     try {
       pageId = String(pageId || ''); gid = String(gid || '');
-      if (!pageId || !gid || !text || !String(text).trim()) return { ok: false, sessionPre: true, error: 'FB-business: thiếu pageId/gid/nội dung' };
+      const hasTextBiz = !!(text && String(text).trim());
+      const imgsBiz = (Array.isArray(images) ? images : []).filter((x) => x && x.dataUrl).slice(0, 7);
+      if (!pageId || !gid || (!hasTextBiz && !imgsBiz.length)) return { ok: false, sessionPre: true, error: 'FB-business: thiếu pageId/gid/nội dung' };
       const oldMark = fbMarkGet(fbMarkKey(pageId, gid));
       if (oldMark && oldMark.at && (Date.now() - oldMark.at) < 10 * 60 * 1000) {
         return { ok: false, sent: 'maybe', dupMark: true, error: 'FB-business: đã có dấu gửi tới khách này trong 10 phút (sendMark chống trùng) — không bắn lại' };
@@ -6260,7 +6289,20 @@
       try { cfg = await fbBusinessCfg(pageId); } catch (eS) { cfg = null; }
       if (!cfg || !cfg.fb_dtsg) return { ok: false, sessionPre: true, error: 'FB-business: chưa lấy được phiên Business inbox — rơi về Extension' };
       sendDiag.fbBusinessTry = (sendDiag.fbBusinessTry || 0) + 1;
-      const params = fbBuildSendParams(gid, pageId, String(text), {}, cfg);
+      /* [1.93.12.75] Ảnh kèm: upload qua upload-business.facebook.com trên phiên Business (đúng host Extension dùng) rồi gắn image_ids như mercury-www. Lỗi phiên/mạng => sessionPre (rơi Ext, chưa gửi byte nào); lỗi dứt khoát khác => definitive. */
+      let imageIdsBiz = {};
+      if (imgsBiz.length) {
+        try { imageIdsBiz = await fbUploadImages(pageId, imgsBiz, cfg, FB_BUSINESS_UPLOAD_URL); }
+        catch (eU) {
+          if (eU && eU.fbSessionKind) {
+            if (eU.fbSessionKind !== 'rate') { try { delete fbBizSessCache[String(pageId)]; } catch (e) { /* ignore */ } }
+            return { ok: false, sessionPre: true, sessionKind: eU.fbSessionKind, error: 'FB-business upload ảnh: ' + eU.message };
+          }
+          if (eU && eU.fbTransport) return { ok: false, sessionPre: true, error: 'FB-business upload ảnh lỗi mạng: ' + eU.message };
+          return { ok: false, definitive: true, error: 'FB-business upload ảnh: ' + ((eU && eU.message) || eU) };
+        }
+      }
+      const params = fbBuildSendParams(gid, pageId, hasTextBiz ? String(text) : '', imageIdsBiz, cfg);
       params.set('specific_to_list[0]', 'fbid:' + gid); // Extension dùng dạng không khoảng trắng trên endpoint business
       params.set('specific_to_list[1]', 'fbid:' + pageId);
       fbMarkSet(pageId, gid, params.get('message_id')); // dấu chống trùng đặt TRƯỚC khi POST
@@ -6423,9 +6465,9 @@
    * business-direct — toàn bộ trên làn business song song, không qua adapter tuần tự của SW.
    * Chỉ text. Finder không ra / business từ chối rõ ràng / chưa có phiên ⇒ null, nơi gọi rơi
    * xuống Ext thật như cũ. Timeout lúc gửi ⇒ maybe + giữ sendMark + kiểm chứng (chống trùng). */
-  async function tryFbBusinessThreadDirect(conv, text, ctx, pageId, threadId, full) {
+  async function tryFbBusinessThreadDirect(conv, text, ctx, pageId, threadId, full, photo) { // [1.93.12.75] photo: ca ảnh gửi kèm qua business-direct (upload-business), không chặn từ đầu
     try {
-      if (!text || !String(text).trim()) return null;
+      if (!photo && (!text || !String(text).trim())) return null; // [1.93.12.75] tin chỉ-ảnh (text trống) vẫn đi được khi có photo
       const threadKey = (full && (full.thread_key || full.threadKey)) || (conv && conv.threadKey) || (threadId ? 't_' + threadId : '');
       const t0 = Date.now();
       const res = await fbBusinessLane(async () => {
@@ -6436,10 +6478,16 @@
         /* [1.93.12.74] Đếm lượt dò / thấy gid qua Business: bản trước không in bộ đếm này ra tổng hợp nên không phân biệt được 'không chạy' với 'chạy mà trượt' (đo 16:34 + 19:53 đều 0 phiên hoàn tất). */
         try { sendDiag.fbBizFindTry = (sendDiag.fbBizFindTry || 0) + 1; } catch (e) { /* ignore */ }
         const foundGid = await fbFindGidViaBusiness(String(pageId), String(threadId || ''), String(threadKey || ''), cfg);
-        if (!foundGid) return { noGid: true };
+        if (!foundGid) { try { sendDiag.fbBizNoGid = (sendDiag.fbBizNoGid || 0) + 1; } catch (e) { /* ignore */ } return { noGid: true }; }
         try { sendDiag.fbBizFindFound = (sendDiag.fbBizFindFound || 0) + 1; } catch (e) { /* ignore */ }
         try { if (typeof window.__botfakeSaveGid__ === 'function') window.__botfakeSaveGid__(conv.id, String(pageId), threadId, foundGid); } catch (e) { /* ignore */ }
         try { if (window.__tempGlobalIdCache__ && conv.id) window.__tempGlobalIdCache__.set(conv.id, foundGid); } catch (e) { /* ignore */ }
+        /* [1.93.12.75] Ca ảnh: business-direct kèm ảnh (upload qua upload-business trên phiên Business) — trước đây cổng gọi chặn !photo nên mọi ca ảnh thiếu-gid đều rơi xuống adapter SW tuần tự. Đọc ảnh thất bại => sessionPre => null => Ext thật xử lý như cũ (không mất ảnh, không bắn thiếu). */
+        if (photo) {
+          const pdBiz = await photoToDataUrl(photo);
+          if (!pdBiz) { try { sendDiag.fbMercPhotoFail = (sendDiag.fbMercPhotoFail || 0) + 1; } catch (e) { /* ignore */ } return { sessionPre: true }; }
+          return fbBusinessSend(String(pageId), foundGid, String(text || ''), [{ dataUrl: pdBiz.dataUrl, type: pdBiz.type, name: 'image.jpg' }]);
+        }
         return fbBusinessSend(String(pageId), foundGid, String(text || ''));
       });
       if (!res || res.breakerSkip || res.sessionPre || res.noGid) return null;
@@ -6450,7 +6498,7 @@
       }
       if (res.sent === 'maybe') {
         try { extSendCtl.lastOutcomeOk = false; noteExtSendOutcome('timeout', null, null); } catch (e) { /* ignore */ }
-        try { scheduleExtTimeoutVerify(conv, text, null, t0); } catch (e) { /* ignore */ }
+        try { scheduleExtTimeoutVerify(conv, text, photo || null, t0); } catch (e) { /* ignore */ } // [__V__] ca ảnh kiểm chứng theo ảnh như substitute
         return { ok: false, sent: 'maybe', fbBusiness: true, error: res.error || 'FB-business không phản hồi — giữ dấu sendMark, không bắn thêm để tránh trùng' };
       }
       return null; // business từ chối dứt khoát ⇒ Ext thật phân xử như cũ
@@ -6554,7 +6602,8 @@
       let imagesArg = null;
       if (photo) {
         const pd = await photoToDataUrl(photo);
-        if (!pd) return null;
+        /* [1.93.12.75] Đếm lý do trượt lặng: đọc ảnh thất bại (CORS/qua cỡ) khiến substitute trả null không một dòng log — ca ảnh dồn xuống adapter mà không ai biết vì sao (đo 20:01: 0 ca mercury dù đã harvest phiên). */
+        if (!pd) { try { sendDiag.fbMercPhotoFail = (sendDiag.fbMercPhotoFail || 0) + 1; if (!sendDiag.fbMercPhotoFailLogged) { sendDiag.fbMercPhotoFailLogged = true; logLine('🧭 FB-mercury: đọc ảnh cho ca có ảnh thất bại (photoToDataUrl null) — ca ảnh rơi về Extension như cũ.'); } } catch (e) { /* ignore */ } return null; }
         imagesArg = [{ dataUrl: pd.dataUrl, type: pd.type, name: 'image.jpg' }];
       }
       sendDiag.fbMercuryTry = (sendDiag.fbMercuryTry || 0) + 1;
@@ -6580,7 +6629,7 @@
       }
       if (r && !r.ok && r.error === 'Đã dừng') return null; // [v1.93.12.68] làn xả hàng lúc dừng lượt — rơi về đường cũ thay vì chốt maybe oan
       const lat = Date.now() - t0;
-      if (r && (r.sessionPre || r.sessionKind)) return null; // [v1.93.12.56] chưa bắn được qua FB-mercury
+      if (r && (r.sessionPre || r.sessionKind)) { try { sendDiag.fbMercSessionPre = (sendDiag.fbMercSessionPre || 0) + 1; if (!sendDiag.fbMercSessionPreLogged) { sendDiag.fbMercSessionPreLogged = true; logLine('🧭 FB-mercury: chuyến gửi bị hủy trước khi POST (phiên/lỗi mạng) — ca rơi về Extension như cũ. Chi tiết: ' + String(r.error || r.sessionKind || '').slice(0, 160)); } } catch (e) { /* ignore */ } return null; } // [1.93.12.75] đếm lượt hủy trước POST (trước đây lặng — không phân biệt được mercury hỏng với mercury không được gọi) // [v1.93.12.56] chưa bắn được qua FB-mercury
       // (mất phiên/lỗi mạng/rate-limit — Facebook đã trả lời nên tin chắc chắn chưa đi) ⇒ Ext xử lý như cũ, không chốt chết chat
       if (r && r.ok) {
         sendDiag.fbMercuryOk = (sendDiag.fbMercuryOk || 0) + 1;
@@ -6726,8 +6775,8 @@
     /* [v1.93.12.73] Đường bù THIẾU-GID: dò gid qua Business rồi gửi thẳng (song song) — adapter
      * tuần tự ~1 ca/s của SW là điểm nghẽn của lô 12k (đo 16:23: 9.469 ca xếp hàng Ext, hoàn tất
      * đúng 10 ca/10s). Không ra gid / lỗi ⇒ rơi xuống payload Ext bên dưới như cũ. */
-    if (!state.stopRequested && !globalUserId && ctx && ctx.isBuRetry && !photo) {
-      const bizThreadRes = await tryFbBusinessThreadDirect(conv, text, ctx, pageId, threadId, full);
+    if (!state.stopRequested && !globalUserId && ctx && ctx.isBuRetry) { // [1.93.12.75] bỏ chặn !photo: ca ảnh cũng dò gid qua Business rồi gửi business-direct kèm ảnh (upload-business) — chặn !photo khiến mọi ca ảnh thiếu-gid rơi xuống adapter tuần tự (đo 20:01: 0 phiên business, toàn bộ vào Ext ~1 ca/s)
+      const bizThreadRes = await tryFbBusinessThreadDirect(conv, text, ctx, pageId, threadId, full, photo);
       if (bizThreadRes) return bizThreadRes;
     }
     if (!state.stopRequested && globalUserId && (extLooksSlow() || (ctx && ctx.isBuRetry))) {
@@ -10997,7 +11046,7 @@
     if (done) {
       if (!batchStats.finalLogged) {
         batchStats.finalLogged = true;
-        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel + (sendDiag.fbMercuryOk ? ' · 🚀 FB-mercury kiểu AutoRMKT thay Ext quá tải: giao ' + sendDiag.fbMercuryOk + '/' + (sendDiag.fbMercuryTry || sendDiag.fbMercuryOk) + ' ca' : '') + ((sendDiag.fbBusinessTry || sendDiag.fbBusinessOk || sendDiag.fbBizFindTry) ? ' · 🧭 FB-business: giao ' + (sendDiag.fbBusinessOk || 0) + '/' + (sendDiag.fbBusinessTry || sendDiag.fbBusinessOk || 0) + ' ca · dò gid qua Business: thấy ' + (sendDiag.fbBizFindFound || 0) + '/' + (sendDiag.fbBizFindTry || 0) + ' ca' : '') + (wallGuard.triggered ? ' · ⚠ TƯỜNG: phát hiện sau ~' + wallGuard.atTrip.concluded + ' ca kết luận (giao ' + wallGuard.atTrip.delivered + ' · socket từ chối ' + wallGuard.atTrip.sockRej + ' · API từ chối ' + wallGuard.atTrip.apiRej + ') — KHÔNG tự dừng lượt theo yêu cầu, vẫn gửi tiếp tới hết danh sách' : ''));
+        logLine('🏁 TỔNG HỢP: API xác nhận ' + c.okTotal + '/' + c.total + ' · lỗi ' + c.failTotal + ' · chưa rõ ' + c.unsureTotal + ' · bỏ qua ' + c.skipTotal + ' · chưa xử lý ' + c.pendingSend + ' · cửa sổ ACK ' + ACK_WINDOW_PER_PAGE + '/page: chặn ' + ackWindowStats().blocked + ' · nợ đỉnh ' + ackWindowStats().peak + ' · trả nợ hết-nghe ' + ackWindowStats().silentRel + (sendDiag.fbMercuryOk ? ' · 🚀 FB-mercury kiểu AutoRMKT thay Ext quá tải: giao ' + sendDiag.fbMercuryOk + '/' + (sendDiag.fbMercuryTry || sendDiag.fbMercuryOk) + ' ca' : '') + ((sendDiag.fbBusinessTry || sendDiag.fbBusinessOk || sendDiag.fbBizFindTry) ? ' · 🧭 FB-business: giao ' + (sendDiag.fbBusinessOk || 0) + '/' + (sendDiag.fbBusinessTry || sendDiag.fbBusinessOk || 0) + ' ca · dò gid qua Business: thấy ' + (sendDiag.fbBizFindFound || 0) + '/' + (sendDiag.fbBizFindTry || 0) + ' ca · mercury hủy-trước-POST ' + (sendDiag.fbMercSessionPre || 0) + ' · ảnh-đọc-trượt ' + (sendDiag.fbMercPhotoFail || 0) + ' · bizfind-không-gid ' + (sendDiag.fbBizNoGid || 0) : '') + (wallGuard.triggered ? ' · ⚠ TƯỜNG: phát hiện sau ~' + wallGuard.atTrip.concluded + ' ca kết luận (giao ' + wallGuard.atTrip.delivered + ' · socket từ chối ' + wallGuard.atTrip.sockRej + ' · API từ chối ' + wallGuard.atTrip.apiRej + ') — KHÔNG tự dừng lượt theo yêu cầu, vẫn gửi tiếp tới hết danh sách' : ''));
       }
       markSendIdleIfSettled();
     }
