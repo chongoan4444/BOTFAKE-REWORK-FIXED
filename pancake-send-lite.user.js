@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.63-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.64-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.63-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.64-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5597,6 +5597,7 @@
               }
               /* [v1.93.12.24] Không có Extension không phải hết đường — còn API làm lần thử cuối trong chuỗi bù trước khi chốt. */
               if (!state.stopRequested) {
+                                definitiveRejectIds[conv.id] = true; // [v1.93.12.64] FB đã từ chối dứt khoát (markOptimisticMessageFailed) ⇒ khỏi qua cổng chứng minh vắng mặt trước khi bù
                 scheduleBuRetry(conv, text, photo, nm, 'Socket: FB từ chối lần 1 (ngân sách thử lại Socket đã đóng)', ['socket', 'ext'], { ambiguous: true, via: 'socket', sentAt: (ctx && ctx.firstRejectedAt) || Date.now() });
                 logFailGrouped(nm, 'Socket: FB từ chối lần 1 · không có Extension — thử API lần cuối (tin chưa đi nên không thể trùng)', '🔁', conv.id);
                 return;
@@ -5663,6 +5664,7 @@
             else if (hasExt1545 && !conv.__extFallback1545 && !extFallback1545Allowed()) noteExt1545Skipped();
             /* [v1.93.12.24] Rơi xuống đây = Ext đã thử (hoặc ngân sách dò đóng / không có Ext) mà vẫn chưa có kết luận khách chết ⇒ còn API làm lần thử cuối, thay vì chốt ❌ bằng suy luận socket. */
             if (!state.stopRequested) {
+                            definitiveRejectIds[conv.id] = true; // [v1.93.12.64] FB đã từ chối dứt khoát (markOptimisticMessageFailed) ⇒ khỏi qua cổng chứng minh vắng mặt trước khi bù
               scheduleBuRetry(conv, text, photo, nm, 'Socket: FB từ chối lần 1 (không thử lại Socket)', ['socket', 'ext'], { ambiguous: true, via: 'socket', sentAt: (ctx && ctx.firstRejectedAt) || Date.now() });
               logFailGrouped(nm, 'Socket: FB từ chối lần 1 — thử API lần cuối (tin chưa đi nên không thể trùng)', '🔁', conv.id);
               return;
