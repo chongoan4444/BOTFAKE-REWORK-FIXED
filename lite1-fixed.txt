@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.49-w200.127-nolock-quota-realsim-wallwin
+// @version      1.93.12.50-w200.127-nolock-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM — mô phỏng tiến trình gửi thật của Pancake (mở hội thoại, API/Extension/Socket đúng thứ tự app, fill_admin_name/update_global_id/sync_conversation, check_inbox/contents-touch).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -11,7 +11,12 @@
 // @match        https://pancake.in/*
 // @match        https://pancake.biz/*
 // @match        https://socialos.vip/*
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @grant        GM.cookie
+// @grant        unsafeWindow
+// @connect      facebook.com
+// @connect      business.facebook.com
+// @connect      upload.facebook.com
 // @run-at       document-start
 // @noframes
 // ==/UserScript==
@@ -40,6 +45,25 @@
 
 (function () {
   'use strict';
+  /* [v1.93.12.50] Chuyen sang @grant GM_xmlhttpRequest/GM.cookie/unsafeWindow (FB-mercury tich hop,
+   * bo bridge rieng) nen script chay trong sandbox: expando tren window that cua trang (Extension
+   * Pancake, Redux store...) khong con nhin thay qua window cua sandbox. Uỷ quyền các khoá __*
+   * BOTFAKE/trang hay đọc sang unsafeWindow để giữ nguyên hành vi @grant none cũ. */
+  try {
+    const _uw = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : null;
+    if (_uw && _uw !== window) {
+      const _delegateKeys = ['__ExtensionAdapter__', '__pancakeReduxStore__', '__MqttHelper__', '__FBMetaDataStore__', '__quickReplyCacheManager__', '__tempGlobalIdCache__', '__botfakeSaveGid__', '__botfakeTrackStatus__', '__GlobalIdCacheTest__', '__syncMissingThreadId__', '__botfakeQrCapture__', '__botfakeImgPick__', '__botfakeTriggerSend__', '__ssbRecFetch__', '__botfakeFreeQuota__', '__BOTFAKE_TAB_CLIPBOARD_ACTIVE__', '__botfakeSetSockPageFloor__'];
+      for (const _k of _delegateKeys) {
+        try {
+          Object.defineProperty(window, _k, {
+            configurable: true, enumerable: true,
+            get() { return _uw[_k]; },
+            set(v) { _uw[_k] = v; }
+          });
+        } catch (eD) { /* khoa da co san trong sandbox: giu nguyen */ }
+      }
+    }
+  } catch (e) { /* ignore */ }
 
   /* Chống chạy hai bản trong cùng một tab (bản gốc + bản ổn định, hoặc extension + userscript).
    * Cờ trên window chỉ nhìn thấy nhau khi cả hai chạy chung "page world" — đúng với @grant none.
@@ -62,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.49-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.50-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6593,27 +6617,374 @@
   }
 
   // Gửi qua extension Pancake (đường app dùng khi API bị "(#10)" — executeByExtOnce, type REPLY_INBOX_PHOTO)
-  /* [v1.93.12.32] FB-DIRECT THAY THẾ khi bộ ngắt Ext chặn lệnh CHƯA bắn (chưa hề gửi):
-   * gọi kênh gửi thẳng business.facebook.com/messaging/send/ qua companion userscript
-   * "BOTFAKE FB-DIRECT BRIDGE" phơi ra window.__botfakeFbDirect (GM_xmlhttpRequest phía
-   * sandbox — script chính @grant none không bắn cross-origin tự đọc kết quả được).
-   * Chỉ áp khi đủ cả: text-only (chưa làm ảnh), có global_id THẬT, bridge đã cài.
-   * Bridge vắng/lỗi nội bộ ⇒ null ⇒ rơi về đường cũ (bỏ qua Ext), không đổi hành vi.
-   * FB trả lỗi dứt khoát ⇒ tính như Ext đã thử 1 lần (bu đi kênh kế ngay).
-   * Bridge timeout ⇒ "không rõ" như Ext timeout (kiểm chứng lịch sử nền, cấm bắn thêm). */
-  /* [v1.93.12.49] FB-DIRECT MEDIA (bridge v1.4.0): kiem tra phien ban bridge (anh/video can >=1.4.0
-   * vi ban cu bo qua images/video -> se gui chu tro am tham), doc anh thanh dataUrl cho bridge
-   * tu tai len mercury, va VIDEO qua FB-direct (duong ban video duy nhat — mau AutoRMKT:
-   * moi chat tu tai video len Facebook roi ban video_ids, khong dung lai ma video giua cac khach). */
-  function fbDirectBridgeOk(minMinor) {
+  /* [v1.93.12.50] FB-MERCURY (mau AutoRMKT): gui thang qua www.facebook.com/messaging/send bang phien
+   * Facebook thu hoach tu business.facebook.com/latest/inbox/all (fb_dtsg + SiteData spin/hsi +
+   * lsd + cquick + qm jazoest...) — khong con bridge rieng nhu ban .49/.53. Anh tai len mercury
+   * upload.php (upload_102{i}) lay image_id roi gan image_ids vao tin gui dung mau AutoRMKT.
+   * Dau chong trung sendMark luu TRUOC khi POST: chua co phan hoi giu dau = "ma" (khong ban lai);
+   * Facebook da tra loi tu choi / dinh loai phien thi xoa dau vi khach chac chan chua nhan. */
+  const FB_SEND_URL = 'https://www.facebook.com/messaging/send';
+  const FB_UPLOAD_URL = 'https://upload.facebook.com/ajax/mercury/upload.php?';
+  let fbSessCache = null; // {cfg, at} — phien FB thu hoach, dung lai 30 phut (mau AutoRMKT request_config)
+  function fbRandStr(n) {
+    const chars = 'abcdefghijklmnorstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890_';
+    let out = '';
+    for (let i = 0; i < n; i++) out += chars.charAt(Math.round(Math.random() * (chars.length - 1)));
+    return out;
+  }
+  function fbRandPart(n) {
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    let out = '';
+    for (let i = 0; i < n; i++) out += chars.charAt(Math.floor(Math.random() * chars.length));
+    return out;
+  }
+  function fbGenReqId() { const v = Math.floor(6 * Math.random()) + 10; return '1' + v.toString(36); }
+  function fbGenCquick() { const v = Math.floor(6 * Math.random()) + 10; return 'jsc_c_' + v.toString(36); }
+  function fbGenSessionMarker() { return fbRandPart(6) + ':' + fbRandPart(6) + ':' + fbRandPart(6); }
+  function fbGenUsid() { return fbRandStr(8) + ':' + fbRandStr(14) + ':' + Math.floor(Math.random() * 11) + '-' + fbRandStr(14) + '-RV=6:F='; }
+  function fbGenDyn() { return fbRandStr(44) + '-' + fbRandStr(183) + '-' + fbRandStr(18) + '-' + fbRandStr(80); }
+  function fbGenCsr() { return fbRandStr(60) + '-' + fbRandStr(14) + '-' + fbRandStr(228) + '-' + fbRandStr(54) + '-' + fbRandStr(215) + '-' + fbRandStr(109) + '-' + fbRandStr(229) + '-' + fbRandStr(100); }
+  function fbJazoest(token) { let t = 0; for (const ch of String(token || '')) t += ch.charCodeAt(0); return token ? ('2' + t) : ''; }
+  function fbAppendOpt(target, key, value) { if (value !== undefined && value !== null && value !== '') target[key] = value; }
+  function fbStripPrefix(t) { return String(t || '').replace(/^for \(;;\);/, ''); }
+  function fbCookieVal(name) {
+    return new Promise((resolve) => {
+      try {
+        const gc = (typeof GM_cookie !== 'undefined') ? GM_cookie : ((typeof GM !== 'undefined' && GM && GM.cookie) ? GM.cookie : null);
+        if (!gc || typeof gc.list !== 'function') return resolve('');
+        let done = false;
+        const finish = (list) => {
+          if (done) return; done = true;
+          try { const arr = Array.isArray(list) ? list : []; const c = arr.find((x) => x && x.name === name); resolve(c ? String(c.value || '') : ''); }
+          catch (e) { resolve(''); }
+        };
+        const tryDomain = (domain, cb) => {
+          try {
+            const r = gc.list({ domain }, finish);
+            if (r && typeof r.then === 'function') r.then((list) => { if (list && list.length) finish(list); else cb(); }).catch(() => cb());
+            else setTimeout(() => cb(), 2500);
+          } catch (e) { cb(); }
+        };
+        tryDomain('facebook.com', () => tryDomain('.facebook.com', () => finish(null)));
+        setTimeout(() => finish(null), 6000);
+      } catch (e) { resolve(''); }
+    });
+  }
+  function fbGmXhr(opts) {
+    return new Promise((resolve, reject) => {
+      try {
+        const gx = (typeof GM_xmlhttpRequest === 'function') ? GM_xmlhttpRequest : ((typeof GM !== 'undefined' && GM && typeof GM.xmlHttpRequest === 'function') ? (o) => GM.xmlHttpRequest(o) : null);
+        if (!gx) {
+          fetch(opts.url, { method: opts.method || 'GET', headers: opts.headers || {}, body: opts.data || undefined, credentials: 'include' })
+            .then(async (r) => resolve({ status: r.status, responseText: await r.text(), finalUrl: r.url || opts.url }))
+            .catch(reject);
+          return;
+        }
+        gx({
+          method: opts.method || 'GET', url: opts.url, headers: opts.headers || {}, data: opts.data, timeout: opts.timeout || 30000,
+          onload: (res) => resolve({ status: res.status, responseText: String(res.responseText || ''), finalUrl: res.finalUrl || opts.url }),
+          onerror: (e) => reject(e && e.error ? e.error : new Error('GM_xmlhttpRequest lỗi mạng')),
+          ontimeout: () => { const er = new Error('quá thời gian chờ'); er.fbTimeout = true; reject(er); }
+        });
+      } catch (e) { reject(e); }
+    });
+  }
+  function fbParseModule(html, moduleName) {
+    const esc = String(moduleName).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = html.match(new RegExp('\\["' + esc + '",\\[\\],([^\\]]+),\\d+\\]'));
+    if (!m || !m[1]) return null;
+    try { return JSON.parse(m[1]); } catch (e) { return null; }
+  }
+  function fbDigDtsg(html) {
+    const pats = [
+      /"DTSGInitialData",\[\],\{"token":"([^"]+)"/,
+      /"DTSGInitialData"[\s\S]{0,300}?"token":"([^"]+)"/,
+      /"fb_dtsg"\s*:\s*"([^"]+)"/,
+      /name="fb_dtsg"[^>]*?value="([^"]+)"/,
+      /\\"fb_dtsg\\"\s*:\s*\\"([^"\\]+)\\"/
+    ];
+    for (const p of pats) { const m = html.match(p); if (m && m[1]) return m[1]; }
+    return '';
+  }
+  function fbBuildCfg(html, cUser) {
+    const site = fbParseModule(html, 'SiteData') || {};
+    const lsdD = fbParseModule(html, 'LSD') || {};
+    const conn = fbParseModule(html, 'WebConnectionClassServerGuess') || {};
+    const asyncD = fbParseModule(html, 'GetAsyncParamsExtraData') || {};
+    const dtsg = fbDigDtsg(html);
+    const cq = html.match(/"compat_iframe_token":"([^"]+)"/);
+    let hsiExtra = {};
+    const hm = html.match(/"hsi":"[^"]+"[\s\S]{0,1600}?"__spin_t":\d+/);
+    if (hm && hm[0]) { try { hsiExtra = JSON.parse('{' + hm[0] + '}'); } catch (e) { hsiExtra = {}; } }
+    let qmQuery = '';
+    let qIdx = html.indexOf('/ajax/qm/?');
+    if (qIdx < 0) qIdx = html.indexOf('\\/ajax\\/qm\\/?');
+    if (qIdx >= 0) {
+      const start = qIdx + (html.charAt(qIdx) === '\\' ? 13 : 11);
+      const seg = html.slice(start, start + 2000);
+      const end = seg.search(/["\s<]/);
+      qmQuery = (end >= 0 ? seg.slice(0, end) : seg).replace(/\\u0026/g, '&').replace(/&amp;/g, '&').replace(/\\\//g, '/');
+    }
+    const qmParams = new URLSearchParams(qmQuery);
+    const cfg = {
+      c_user: String(cUser || ''),
+      fb_dtsg: dtsg,
+      bl_hash_version: site.bl_hash_version,
+      comet_env: site.comet_env,
+      compose_bootloads: site.compose_bootloads,
+      cquick_token: (cq && cq[1]) || '',
+      cquick: fbGenCquick(),
+      dpr: site.pr || 1,
+      jazoest: qmParams.get('jazoest') || fbJazoest(dtsg),
+      lsd: lsdD && lsdD.token ? lsdD.token : '',
+      usid: fbGenUsid(),
+      semr_host_bucket: site.semr_host_bucket,
+      spin: site.spin,
+      wbloks_env: site.wbloks_env,
+      __a: +(qmParams.get('__a') || 1),
+      __comet_req: +(qmParams.get('__comet_req') || 15),
+      __aaid: asyncD && asyncD.extra_data ? asyncD.extra_data.__aaid : undefined,
+      __ccg: conn ? conn.connectionClass : undefined,
+      __csr: fbGenCsr(),
+      __dyn: fbGenDyn(),
+      __hs: site.haste_session,
+      __hsi: site.hsi,
+      hsi: site.hsi,
+      __pc: site.pkg_cohort,
+      __rev: site.server_revision,
+      __spin_b: site.__spin_b,
+      __spin_r: site.__spin_r
+    };
+    Object.assign(cfg, hsiExtra);
+    return cfg;
+  }
+  async function fbSessionCfg(force) {
+    if (!force && fbSessCache && fbSessCache.cfg && (Date.now() - fbSessCache.at) < 30 * 60 * 1000) return fbSessCache.cfg;
+    const urls = ['https://business.facebook.com/latest/inbox/all', 'https://www.facebook.com/'];
+    let lastErr = 'chưa tải được trang Facebook';
+    for (const u of urls) {
+      let res = null;
+      try { res = await fbGmXhr({ method: 'GET', url: u, timeout: 30000 }); }
+      catch (e) { lastErr = String((e && e.message) || e); continue; }
+      const html = String(res.responseText || '');
+      const looksOut = /name=["']email["']|login_form|checkpoint|Đăng nhập Facebook|Log in to Facebook/i.test(html) && !/DTSGInitialData/.test(html);
+      const dtsg = fbDigDtsg(html);
+      if (looksOut || !dtsg) { lastErr = looksOut ? 'Facebook chưa đăng nhập / đang checkpoint' : 'không có fb_dtsg trong HTML'; continue; }
+      let cUser = await fbCookieVal('c_user');
+      if (!/^\d+$/.test(cUser)) {
+        const m = html.match(/"c_user"\s*:\s*"?(\d{6,})"?/) || html.match(/"ACCOUNT_ID"\s*:\s*"(\d+)"/);
+        cUser = (m && m[1]) || '';
+      }
+      if (!/^\d+$/.test(cUser)) { lastErr = 'không lấy được c_user'; continue; }
+      const cfg = fbBuildCfg(html, cUser);
+      if (!cfg.fb_dtsg || !cfg.c_user) { lastErr = 'thiếu fb_dtsg/c_user'; continue; }
+      fbSessCache = { cfg, at: Date.now() };
+      return cfg;
+    }
+    fbSessCache = null;
+    throw new Error('không lấy được phiên Facebook (' + lastErr + ')');
+  }
+  function fbSessionProblemKind(o) {
+    o = o || {};
+    const status = Number(o.status) || 0;
+    const url = String(o.url || '').toLowerCase();
+    const raw = String(o.text || '').slice(0, 12000).toLowerCase();
+    const parsed = (o.parsed && typeof o.parsed === 'object') ? o.parsed : {};
+    const eo = (parsed.error && typeof parsed.error === 'object') ? parsed.error : {};
+    const code = Number(eo.code || parsed.errorCode || parsed.error_code || 0);
+    const sub = Number(eo.error_subcode || eo.errorSubcode || parsed.error_subcode || 0);
+    const msg = String(eo.message || parsed.errorDescription || parsed.error_description || '').toLowerCase();
+    const comb = url + ' ' + raw + ' ' + msg;
+    if (/^https?:\/\/([a-z0-9-]+\.)*facebook\.com\/checkpoint(?:[/?#]|$)/.test(url)) return 'checkpoint';
+    if (status === 429 || /too many requests|rate limit|rate-limit|temporarily blocked|temporarily restricted|try again later|slow down|spam|tạm thời bị chặn|bị giới hạn|thử lại sau|gửi quá nhanh/.test(comb)) return 'rate';
+    if (status === 401 || status === 403) return 'auth';
+    if (/checkpoint|checkpointed|challenge|security check|confirm your identity|xác nhận danh tính|kiểm tra bảo mật|account suspended|account disabled|bảo mật tài khoản của bạn để tiếp tục|hoạt động đáng ngờ|secure your account|suspicious activity/.test(comb)) return 'checkpoint';
+    if (/login\.php|login_attempt|recover\/initiate|two_factor|two-factor|not logged in|logged out|session has expired|session expired|please log in|đăng nhập lại|phiên.*hết hạn/.test(comb)) return 'auth';
+    if ([102, 190, 200, 2500].includes(code) || [458, 459, 460, 463, 464, 467].includes(sub)) return 'auth';
+    return '';
+  }
+  function fbSessionProblemMsg(kind) {
+    if (kind === 'checkpoint') return 'Tài khoản Facebook đang gặp checkpoint hoặc yêu cầu xác minh bảo mật.';
+    if (kind === 'rate') return 'Facebook đang giới hạn tần suất hoặc tạm chặn thao tác (rate-limit).';
+    return 'Phiên đăng nhập Facebook đã hết hạn hoặc không còn hợp lệ. Hãy đăng nhập lại facebook.com rồi thử lại.';
+  }
+  function fbMarkKey(pageId, gid) { return 'botfake_fbmark_' + pageId + '_' + gid; }
+  function fbMarkGet(key) { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch (e) { return null; } }
+  function fbMarkSet(pageId, gid, mid) { try { localStorage.setItem(fbMarkKey(pageId, gid), JSON.stringify({ at: Date.now(), mid: String(mid || '') })); } catch (e) { /* ignore */ } }
+  function fbMarkClear(pageId, gid) { try { localStorage.removeItem(fbMarkKey(pageId, gid)); } catch (e) { /* ignore */ } }
+  function fbDataUrlToBlob(dataUrl, fallbackType) {
+    const value = String(dataUrl || '');
+    const comma = value.indexOf(',');
+    if (comma < 0) throw new Error('Dữ liệu ảnh không hợp lệ.');
+    const meta = value.slice(0, comma);
+    const base64 = value.slice(comma + 1);
+    const m = /^data:(image\/[^;]+);base64$/i.exec(meta);
+    if (!m) throw new Error('Dữ liệu được chọn không phải ảnh hợp lệ.');
+    let binary = '';
+    try { binary = atob(base64); } catch (e) { throw new Error('Dữ liệu ảnh base64 bị lỗi.'); }
+    if (!binary.length) throw new Error('Tệp ảnh đang rỗng.');
+    if (binary.length >= 8 * 1024 * 1024) throw new Error('Ảnh quá lớn (giới hạn 8MB cho đường FB-mercury).');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: m[1] || fallbackType || 'application/octet-stream' });
+  }
+  function fbBuildUploadQuery(pageId, cfg) {
+    const body = {
+      request_user_id: pageId,
+      __a: 1,
+      __req: fbGenReqId(),
+      __spin_t: Math.floor(Date.now() / 1000),
+      __beoa: 0,
+      ctarget: 'https://www.facebook.com',
+      ef_page: 'BusinessCometBizSuiteInboxAllMessagesRoute'
+    };
+    fbAppendOpt(body, '__dyn', cfg.__dyn);
+    fbAppendOpt(body, '__spin_r', cfg.__spin_r);
+    fbAppendOpt(body, '__spin_b', cfg.__spin_b);
+    fbAppendOpt(body, 'cquick_token', cfg.cquick_token);
+    fbAppendOpt(body, 'fb_dtsg', cfg.fb_dtsg);
+    fbAppendOpt(body, 'cquick', cfg.cquick);
+    fbAppendOpt(body, '__ccg', cfg.__ccg);
+    fbAppendOpt(body, 'dpr', cfg.dpr);
+    fbAppendOpt(body, 'jazoest', cfg.jazoest);
+    fbAppendOpt(body, '__csr', cfg.__csr);
+    fbAppendOpt(body, 'hsi', cfg.__hsi || cfg.hsi);
+    fbAppendOpt(body, 'semr_host_bucket', cfg.semr_host_bucket);
+    fbAppendOpt(body, 'bl_hash_version', cfg.bl_hash_version);
+    fbAppendOpt(body, 'comet_env', cfg.comet_env);
+    fbAppendOpt(body, 'wbloks_env', cfg.wbloks_env);
+    fbAppendOpt(body, 'compose_bootloads', cfg.compose_bootloads);
+    fbAppendOpt(body, 'spin', cfg.spin);
+    fbAppendOpt(body, '__hsi', cfg.__hsi || cfg.hsi);
+    return new URLSearchParams(body).toString();
+  }
+  function fbUploadErrHint(parsed) {
+    if (!parsed || typeof parsed !== 'object') return '';
+    const code = parsed.error && typeof parsed.error !== 'object' ? String(parsed.error) : (parsed.error && parsed.error.code ? String(parsed.error.code) : '');
+    const text = String(parsed.errorSummary || parsed.errorDescription || (parsed.error && parsed.error.message) || '').replace(/\s+/g, ' ').slice(0, 160);
+    return code || text ? ' (Facebook' + (code ? ' mã ' + code : '') + (text ? ': ' + text : '') + ')' : '';
+  }
+  async function fbUploadImages(pageId, images, cfg) {
+    const form = new FormData();
+    images.forEach((image, index) => {
+      const blob = fbDataUrlToBlob(image.dataUrl, image.type);
+      form.append('upload_102' + index, blob, String(image.name || ('image_' + (index + 1) + '.jpg')).slice(0, 255));
+    });
+    let res = null;
+    try { res = await fbGmXhr({ method: 'POST', url: FB_UPLOAD_URL + fbBuildUploadQuery(pageId, cfg), data: form, timeout: 60000 }); }
+    catch (eT) { const er = new Error('mạng/GM_xmlhttpRequest: ' + ((eT && eT.message) || eT)); er.fbTransport = true; throw er; }
+    const raw = String(res.responseText || '');
+    let parsed = null;
+    try { parsed = JSON.parse(fbStripPrefix(raw)); } catch (e) { /* nhận diện phiên vẫn chạy theo raw */ }
+    const sk = fbSessionProblemKind({ status: res.status, url: res.finalUrl || FB_UPLOAD_URL, text: raw, parsed });
+    if (sk) { const er = new Error(fbSessionProblemMsg(sk)); er.fbSessionKind = sk; throw er; }
+    if (!(res.status >= 200 && res.status < 300)) throw new Error('Upload ảnh HTTP ' + res.status);
+    if (!parsed) throw new Error('Facebook trả về dữ liệu upload ảnh không hợp lệ.');
+    const meta = parsed && parsed.payload && parsed.payload.metadata;
+    if (!meta || typeof meta !== 'object') throw new Error('Facebook không trả về ID ảnh' + fbUploadErrHint(parsed) + '.');
+    const ids = {};
+    Object.keys(meta).forEach((k) => { const it = meta[k]; if (it && it.image_id) ids[k] = it.image_id; });
+    if (!Object.keys(ids).length) throw new Error('Không lấy được ID ảnh sau khi upload.');
+    return ids;
+  }
+  function fbBuildSendParams(gid, pageId, text, imageIds, cfg) {
+    const messageId = Math.floor(Math.random() * 100000000000000);
+    const payload = {
+      client: 'mercury',
+      source: 'source:page_unified_inbox',
+      action_type: 'ma-type:user-generated-message',
+      timestamp: Date.now(),
+      message_id: messageId,
+      offline_threading_id: messageId,
+      'specific_to_list[0]': 'fbid: ' + gid,
+      'specific_to_list[1]': 'fbid: ' + pageId,
+      other_user_fbid: gid,
+      request_user_id: pageId,
+      __user: cfg.c_user,
+      __a: cfg.__a == null ? 1 : cfg.__a,
+      __req: fbGenReqId(),
+      __beoa: 0,
+      __spin_t: Date.now(),
+      __s: fbGenSessionMarker(),
+      ephemeral_ttl_mode: 0,
+      has_attachment: imageIds && Object.keys(imageIds).length > 0 ? 'true' : 'false'
+    };
+    fbAppendOpt(payload, '__csr', cfg.__csr);
+    fbAppendOpt(payload, '__pc', cfg.__pc);
+    fbAppendOpt(payload, '__ccg', cfg.__ccg);
+    fbAppendOpt(payload, '__rev', cfg.__rev);
+    fbAppendOpt(payload, '__hsi', cfg.__hsi || cfg.hsi);
+    fbAppendOpt(payload, '__hs', cfg.__hs);
+    fbAppendOpt(payload, '__comet_req', cfg.__comet_req);
+    fbAppendOpt(payload, '__spin_r', cfg.__spin_r);
+    fbAppendOpt(payload, '__spin_b', cfg.__spin_b);
+    fbAppendOpt(payload, '__usid', cfg.usid || cfg.__usid);
+    fbAppendOpt(payload, 'dpr', cfg.dpr);
+    fbAppendOpt(payload, 'fb_dtsg', cfg.fb_dtsg);
+    fbAppendOpt(payload, 'jazoest', cfg.jazoest);
+    fbAppendOpt(payload, 'lsd', cfg.lsd);
+    if (text) payload.body = text;
+    const params = new URLSearchParams();
+    Object.entries(payload).forEach(([key, value]) => { if (value !== undefined && value !== null) params.append(key, String(value)); });
+    if (imageIds && typeof imageIds === 'object') Object.entries(imageIds).forEach(([key, value]) => { params.append('image_ids[' + key + ']', String(value)); });
+    return params;
+  }
+  async function fbMercurySend(pageId, gid, text, images) {
     try {
-      const b = window.__botfakeFbDirect;
-      if (!b || typeof b.send !== 'function' || typeof b.ping !== 'function') return false;
-      const v = String(((b.ping() || {}).version) || '');
-      const p = v.split('.').map((x) => parseInt(x, 10) || 0);
-      const need = (minMinor == null ? 4 : minMinor);
-      return p[0] > 1 || (p[0] === 1 && p[1] >= need);
-    } catch (e) { return false; }
+      pageId = String(pageId || ''); gid = String(gid || '');
+      if (!pageId || !gid) return { ok: false, sessionPre: true, error: 'FB-mercury: thiếu pageId/gid' };
+      const hasText = !!(text && String(text).trim());
+      const imgs = (Array.isArray(images) ? images : []).filter((x) => x && x.dataUrl).slice(0, 7);
+      if (!hasText && !imgs.length) return { ok: false, sessionPre: true, error: 'FB-mercury: không có nội dung lẫn ảnh' };
+      const oldMark = fbMarkGet(fbMarkKey(pageId, gid));
+      if (oldMark && oldMark.at && (Date.now() - oldMark.at) < 10 * 60 * 1000) {
+        return { ok: false, sent: 'maybe', dupMark: true, error: 'FB-mercury: đã có dấu gửi tới khách này trong 10 phút (sendMark chống trùng kiểu AutoRMKT) — không bắn lại' };
+      }
+      let cfg = null;
+      try { cfg = await fbSessionCfg(); } catch (eS) { cfg = null; }
+      if (!cfg || !cfg.fb_dtsg || !cfg.c_user) return { ok: false, sessionPre: true, error: 'FB-mercury: chưa lấy được phiên Facebook — rơi về luồng cũ' };
+      let imageIds = {};
+      if (imgs.length) {
+        try { imageIds = await fbUploadImages(pageId, imgs, cfg); }
+        catch (eU) {
+          if (eU && eU.fbSessionKind) {
+            if (eU.fbSessionKind !== 'rate') fbSessCache = null;
+            return { ok: false, sessionPre: true, sessionKind: eU.fbSessionKind, error: 'FB-mercury upload ảnh: ' + eU.message };
+          }
+          if (eU && eU.fbTransport) return { ok: false, sessionPre: true, error: 'FB-mercury upload ảnh lỗi mạng: ' + eU.message };
+          return { ok: false, definitive: true, error: 'FB-mercury upload ảnh: ' + ((eU && eU.message) || eU) };
+        }
+      }
+      const params = fbBuildSendParams(gid, pageId, hasText ? String(text) : '', imageIds, cfg);
+      fbMarkSet(pageId, gid, params.get('message_id')); // dấu chống trùng đặt TRƯỚC khi POST (mẫu AutoRMKT)
+      let res = null;
+      try {
+        res = await fbGmXhr({ method: 'POST', url: FB_SEND_URL, headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' }, data: params.toString(), timeout: 30000 });
+      } catch (eT) {
+        return { ok: false, sent: 'maybe', error: 'FB-mercury không phản hồi (' + ((eT && eT.message) || eT) + ') — giữ dấu sendMark, không bắn lại để tránh trùng' };
+      }
+      const raw = String(res.responseText || '');
+      let parsed = null;
+      try { parsed = JSON.parse(fbStripPrefix(raw)); } catch (e) { /* phân loại phiên vẫn theo raw bên dưới */ }
+      const sk = fbSessionProblemKind({ status: res.status, url: res.finalUrl || FB_SEND_URL, text: raw, parsed });
+      if (sk) {
+        fbMarkClear(pageId, gid); // Facebook đã trả lời: khách chắc chắn chưa nhận tin này
+        if (sk !== 'rate') fbSessCache = null;
+        return { ok: false, definitive: true, sessionKind: sk, error: 'FB-mercury: ' + fbSessionProblemMsg(sk) };
+      }
+      if (!parsed) return { ok: false, sent: 'maybe', error: 'FB-mercury: Facebook trả dữ liệu lạ không đọc được — giữ dấu sendMark, không bắn lại để tránh trùng' };
+      if (res.status >= 200 && res.status < 300 && !parsed.error && parsed.payload) {
+        let mid = '';
+        try { mid = (parsed.payload.actions && parsed.payload.actions[0] && parsed.payload.actions[0].message_id) || ''; } catch (e) { /* ignore */ }
+        return { ok: true, messageId: mid };
+      }
+      fbMarkClear(pageId, gid); // bị từ chối dứt khoát khi chưa nhận gì: bỏ dấu (mẫu AutoRMKT noteSendAnswer)
+      const errMsg = (parsed.error && (parsed.error.message || parsed.errorDescription)) || parsed.errorDescription || 'Facebook từ chối gửi tin nhắn.';
+      const errCode = (parsed.error && typeof parsed.error === 'object' && parsed.error.code) || (typeof parsed.error === 'number' || typeof parsed.error === 'string' ? parsed.error : '');
+      return { ok: false, definitive: true, error: 'FB-mercury: ' + String(errMsg).slice(0, 300) + (errCode ? ' (mã ' + errCode + ')' : '') };
+    } catch (e) {
+      return { ok: false, sessionPre: true, error: 'FB-mercury lỗi nội bộ: ' + ((e && e.message) || e) };
+    }
   }
   async function photoToDataUrl(photo) {
     try {
@@ -6631,119 +7002,49 @@
       return dataUrl ? { dataUrl, type: blob.type || 'image/jpeg' } : null;
     } catch (e) { return null; }
   }
-  async function videoAttachDataUrl() {
+  async function tryFbMercurySubstitute(conv, text, photo, ctx, ownLock) {
     try {
-      const v = state.videoAttach;
-      if (!v || !v.file) return null;
-      if (v.dataUrl) return v.dataUrl;
-      const du = await new Promise((res, rej) => {
-        const fr = new FileReader();
-        fr.onload = () => res(String(fr.result || ''));
-        fr.onerror = rej;
-        fr.readAsDataURL(v.file);
-      });
-      if (du) v.dataUrl = du;
-      return du || null;
-    } catch (e) { return null; }
-  }
-  async function sendViaFbDirectVideo(conv, text, opts) {
-    const t0 = Date.now();
-    try {
-      if (!state.videoAttach) return null;
-      const bridge = window.__botfakeFbDirect;
-      if (!bridge || typeof bridge.send !== 'function' || !fbDirectBridgeOk(4)) {
-        return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video cần BOTFAKE FB-DIRECT BRIDGE v1.4.0 (bản đang cài thiếu/cũ) — bỏ qua video lượt này, không gửi chữ trơ thay thế' };
-      }
-      const pageId = (conv && (conv.pageId || String(conv.id).split('_')[0])) || '';
-      if (!pageId) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không xác định được pageId' };
-      const ctx = {};
-      const full = await ctxFull(conv, ctx);
-      if (!full) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không lấy được thông tin đoạn chat' };
-      const pid2 = full.page_id || full.pageId || conv.pageId || pageId;
-      let threadId = full.thread_id || full.threadId;
-      if (!threadId && typeof window.__syncMissingThreadId__ === 'function') {
-        try { threadId = await window.__syncMissingThreadId__(pid2, full.id || conv.id); } catch (e) { /* ignore */ }
-      }
-      ctx.threadId = threadId || null;
-      ctx.threadResolved = true;
-      if (!threadId) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không tìm thấy thread_id' };
-      if (!ctx.gidResolved) { ctx.gid = await resolveGlobalId(full, threadId, conv.id, conv.fromPsid, false, ctx); ctx.gidResolved = true; }
-      const gid = ctx.gid;
-      if (!gid || ctx.gidFromPsid) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không có global_id thật (FB-direct bắt buộc gid thật)' };
-      const du = await videoAttachDataUrl();
-      if (!du) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không đọc được file video đính kèm' };
-      if (!acquireOutbound(conv.id)) return dupBlockedResult(conv.id);
-      sendDiag.fbDirectTry = (sendDiag.fbDirectTry || 0) + 1;
-      let r = null;
-      try { r = await bridge.send({ pageId: String(pid2), gid: String(gid), text: String(text || ''), video: { dataUrl: du, type: state.videoAttach.type || 'video/mp4', name: state.videoAttach.name || 'video.mp4' } }); }
-      catch (eB) { r = null; }
-      const lat = Date.now() - t0;
-      if (r && r.ok) {
-        sendDiag.fbDirectOk = (sendDiag.fbDirectOk || 0) + 1;
-        try { noteExtSendOutcome('responded', null, lat); } catch (e) { /* ignore */ }
-        return { ok: true, sent: true, sendBy: 'ext', fbDirect: true, id: r.messageId || '' };
-      }
-      if (r && r.definitive) {
-        releaseOutbound(conv.id);
-        try { noteExtSendOutcome('responded', null, lat); } catch (e) { /* ignore */ }
-        const errTxt = '🎬 FB-direct video: ' + (r.error || 'FB từ chối video');
-        if (/1545041|không có mặt|isn't available/i.test(String(r.error || ''))) {
-          try { noteFbRejected(conv.id, 'FB-direct video trả 1545041 = FB từ chối nhận tin'); } catch (e) { /* ignore */ }
-          return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbDirect: true, error: errTxt };
-        }
-        return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: errTxt };
-      }
-      try { noteExtSendOutcome('timeout', null, lat); } catch (e) { /* ignore */ }
-      try { extTimeoutStats.timeout++; } catch (e) { /* ignore */ }
-      try { scheduleExtTimeoutVerify(conv, text, null, t0); } catch (e) { /* ignore */ }
-      return { ok: false, sent: 'maybe', fbDirect: true, error: '🎬 FB-direct video không phản hồi — không gửi thêm để tránh trùng' };
-    } catch (e) {
-      return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video lỗi nội bộ: ' + (e && e.message || e) };
-    }
-  }
-  async function tryFbDirectSubstitute(conv, text, photo, ctx, ownLock) {
-    try {
-      if (!text || !String(text).trim()) return null; // [v1.93.12.49] ảnh qua FB-direct xử lý ở dưới (cần bridge v1.4.0)
+      if ((!text || !String(text).trim()) && !photo) return null; // [v1.93.12.50] chữ trống + không ảnh mới bỏ qua; có ảnh thì FB-mercury bắn tin-ảnh (kiểu AutoRMKT)
       const gid = ctx && ctx.gid;
       if (!gid || (ctx && ctx.gidFromPsid)) return null;
-      const bridge = window.__botfakeFbDirect;
-      if (!bridge || typeof bridge.send !== 'function') return null;
+      // [v1.93.12.50] FB-mercury tích hợp thẳng: chưa lấy được phiên Facebook thì fbMercurySend
+      // trả sessionPre ⇒ return null bên dưới, Ext gửi như cũ (chưa bắn byte nào qua FB).
       const pageId = (conv && (conv.pageId || String(conv.id).split('_')[0])) || '';
       if (!pageId) return null;
-      // [v1.93.12.49] Kèm ảnh qua FB-direct: cần bridge >=1.4.0 (upload mercury). Ảnh không
-      // đọc được (CORS/qua cỡ) ⇒ return null giữ hành vi cũ (rơi về đường cũ).
+      // [v1.93.12.50] Kèm ảnh qua FB-mercury: script tự đọc ảnh + tải lên mercury upload.php.
+      // Ảnh không đọc được (CORS/qua cỡ) ⇒ return null giữ hành vi cũ (rơi về đường cũ).
       let imagesArg = null;
       if (photo) {
-        if (!fbDirectBridgeOk(4)) return null;
         const pd = await photoToDataUrl(photo);
         if (!pd) return null;
         imagesArg = [{ dataUrl: pd.dataUrl, type: pd.type, name: 'image.jpg' }];
       }
-      sendDiag.fbDirectTry = (sendDiag.fbDirectTry || 0) + 1;
+      sendDiag.fbMercuryTry = (sendDiag.fbMercuryTry || 0) + 1;
       const t0 = Date.now();
       let r = null;
-      try { r = await bridge.send({ pageId: String(pageId), gid: String(gid), text: String(text), images: imagesArg }); }
+      try { r = await fbMercurySend(String(pageId), String(gid), String(text || ''), imagesArg); }
       catch (eB) { return null; }
       const lat = Date.now() - t0;
+      if (r && r.sessionPre) return null; // [v1.93.12.50] chưa bắn được qua FB-mercury (mất phiên/lỗi mạng lúc tải ảnh) ⇒ Ext xử lý như cũ
       if (r && r.ok) {
-        sendDiag.fbDirectOk = (sendDiag.fbDirectOk || 0) + 1;
+        sendDiag.fbMercuryOk = (sendDiag.fbMercuryOk || 0) + 1;
         try {
           extSendCtl.lastOutcomeOk = true;
           noteExtSendOutcome('responded', null, lat);
         } catch (eN) { /* ignore */ }
-        return { ok: true, sent: true, sendBy: 'ext', fbDirect: true, id: r.messageId || '' };
+        return { ok: true, sent: true, sendBy: 'ext', fbMercury: true, id: r.messageId || '' };
       }
       if (r && r.definitive) {
-        const errTxt = 'FB-direct: ' + (r.error || 'FB từ chối');
+        const errTxt = 'FB-mercury: ' + (r.error || 'FB từ chối');
         try {
           extSendCtl.lastOutcomeOk = false;
           noteExtSendOutcome('responded', null, lat);
         } catch (eN2) { /* ignore */ }
         if (/1545041|không có mặt|isn't available/i.test(String(r.error || ''))) {
-          try { noteFbRejected(conv.id, 'FB-direct trả 1545041 = FB từ chối nhận tin'); } catch (eFb) { /* ignore */ }
-          return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbDirect: true, error: errTxt };
+          try { noteFbRejected(conv.id, 'FB-mercury trả 1545041 = FB từ chối nhận tin'); } catch (eFb) { /* ignore */ }
+          return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, error: errTxt };
         }
-        return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: errTxt };
+        return { ok: false, sent: false, definiteFail: true, fbMercury: true, error: errTxt };
       }
       try {
         extSendCtl.lastOutcomeOk = false;
@@ -6751,7 +7052,7 @@
       } catch (eN3) { /* ignore */ }
       try { extTimeoutStats.timeout++; } catch (eT) { /* ignore */ }
       if (!ownLock) { try { scheduleExtTimeoutVerify(conv, text, photo, t0); } catch (eV) { /* ignore */ } }
-      return { ok: false, sent: 'maybe', fbDirect: true, error: 'FB-direct không phản hồi — không gửi thêm để tránh trùng' };
+      return { ok: false, sent: 'maybe', fbMercury: true, error: 'FB-mercury không phản hồi — giữ dấu sendMark, không bắn thêm để tránh trùng' };
     } catch (e) { return null; }
   }
 
@@ -6776,7 +7077,7 @@
     // đầu, khỏi tốn khâu chuẩn bị/upload rồi lại xếp hàng chờ vô ích. Chat này
     // chưa hề bắn lệnh Ext nào nên chuyển Socket/API là an toàn, không trùng.
     if (isExtBreakerOpen()) {
-      const fbRes0 = await tryFbDirectSubstitute(conv, text, photo, ctx, false); // [v1.93.12.32] Ext chưa bắn byte nào ⇒ FB-direct thử thay 1 lần
+      const fbRes0 = await tryFbMercurySubstitute(conv, text, photo, ctx, false); // [v1.93.12.32] Ext chưa bắn byte nào ⇒ FB-direct thử thay 1 lần
       if (fbRes0) return fbRes0;
       extTimeoutStats.skipped++;
       sendDiag.extOverloadSkips++; // [v1.92.40] đếm đúng chỗ (trước đây chỉ khai báo, không ai tăng)
@@ -6885,7 +7186,7 @@
         if (_act > (extSendCtl.peakActive || 0)) extSendCtl.peakActive = _act;
       } catch (ePk) { /* ignore */ }
       if (!extSendPermit) {
-        const fbRes1 = state.stopRequested ? null : await tryFbDirectSubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.32] Ext chưa bắn (permit null) ⇒ FB-direct thử thay 1 lần
+        const fbRes1 = state.stopRequested ? null : await tryFbMercurySubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.32] Ext chưa bắn (permit null) ⇒ FB-direct thử thay 1 lần
         if (!ownLock) releaseOutbound(conv.id);
         if (fbRes1) return fbRes1;
         if (state.stopRequested) return { ok: false, sent: false, error: 'Đã dừng' };
@@ -6929,7 +7230,7 @@
         return sendExtWithLateWatch(adapter, payload, conv, { softMs: extTimeoutMs(), startedAt: extSendStartedAt });
       });
       if (res && res.extBreakerSkipped) {
-        const fbRes2 = state.stopRequested ? null : await tryFbDirectSubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.32] lệnh bị hủy trước khi bắn ⇒ FB-direct thử thay 1 lần
+        const fbRes2 = state.stopRequested ? null : await tryFbMercurySubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.32] lệnh bị hủy trước khi bắn ⇒ FB-direct thử thay 1 lần
         releaseExtSendPermit(extSendPermit);
         if (!ownLock) releaseOutbound(conv.id);
         if (fbRes2) return fbRes2;
@@ -9194,14 +9495,6 @@
     }
     if (conv && conv.id && outboundLock[conv.id]) {
       return { ok: true, id: '', sendBy: deliveredIds[conv.id] || 'dup-block', sent: true, fired: true };
-    }
-    // [v1.93.12.49] VIDEO: có video đính kèm ⇒ FB-direct bridge là đường bắn duy nhất
-    // (Socket/Ext/API không bắn video) — chặn tại đầu, không rơi xuống chuỗi kênh thường.
-    // Đánh dấu theo runSeq để câu nhanh nhiều đoạn / lượt dò lại không bắn video hai lần.
-    if (state.videoAttach && conv && conv.type !== 'comment' && conv.__fbVideoOnce !== runSeq) {
-      conv.__fbVideoOnce = runSeq;
-      const vr = await sendViaFbDirectVideo(conv, text, opts);
-      if (vr) return vr;
     }
     // ⚡ CHẾ ĐỘ NHANH — ĐÚNG PLAN CỦA APP (_app @936800, @945200):
     //   • TEXT hoặc ẢNH ngoài cửa sổ 24h + !dr(): đi thẳng Extension ⇄ Socket trước (bắn API trước
@@ -11775,8 +12068,8 @@
               + ' · phản hồi MUỘN (đã tính ✅) ' + extLateStats.ok + ' · muộn-mà-lỗi ' + extLateStats.fail
               + ' · im lặng hẳn ' + extLateStats.silent
             : '')
-          + (sendDiag.fbDirectOk
-            ? ' | 🚀 FB-direct thay Ext quá tải: giao ' + sendDiag.fbDirectOk + '/' + (sendDiag.fbDirectTry || sendDiag.fbDirectOk) + ' ca'
+          + (sendDiag.fbMercuryOk
+            ? ' | 🚀 FB-mercury kiểu AutoRMKT thay Ext quá tải: giao ' + sendDiag.fbMercuryOk + '/' + (sendDiag.fbMercuryTry || sendDiag.fbMercuryOk) + ' ca'
             : '')
           + (wallGuard.triggered
             ? ' | ⚠ TƯỜNG: phát hiện sau ~' + wallGuard.atTrip.concluded + ' ca kết luận (giao ' + wallGuard.atTrip.delivered + ' · socket từ chối ' + wallGuard.atTrip.sockRej + ' · API từ chối ' + wallGuard.atTrip.apiRej + ') — KHÔNG tự dừng lượt theo yêu cầu, vẫn gửi tiếp tới hết danh sách'
@@ -13794,7 +14087,6 @@
       const warnComment = nComment
         ? '\n\n⚠ Trong đó ' + nComment + ' chat loại BÌNH LUẬN — sẽ gửi dưới dạng TRẢ LỜI BÌNH LUẬN (công khai dưới bài viết)!'
         : '';
-      const videoNote = state.videoAttach ? ('\n\n🎬 Kèm video: ' + state.videoAttach.name + ' (bắn qua FB-direct bridge — chat bình luận vẫn gửi như cũ, không kèm video)') : '';
       const imgNote = imgState ? '\n\n📷 Kèm ảnh: ' + ((Array.isArray(state.imagePool) && state.imagePool.length > 1) ? ('POOL ' + state.imagePool.length + ' ảnh — mỗi chat random 1 ảnh: ' + state.imagePool.map((p) => p.name).join(', ')) : (imgState.name || 'ảnh'))
         : (state.quickReply && state.quickReply.items && state.quickReply.items.length)
           ? '\n\n⚡ Câu nhanh "' + state.quickReply.shortcut + '" — ' + state.quickReply.items.length + ' ảnh (bắt bằng Alt+Q)' : '';
@@ -13806,7 +14098,7 @@
       if (!confirm('Gửi ' + (textsAll.length > 1 ? textsAll.length + ' nội dung' : (textsAll.length ? '1 câu' + modeTag : 'ảnh'))
         + ' tới ' + targets.length + ' đoạn chat đã chọn?\n\n'
         + (textsAll.length === 1 ? '“' + clip(textsAll[0] || '(chỉ gửi ảnh)', 160) + '”' : '(mỗi câu đúng nội dung đã lưu)')
-        + textNote + imgNote + videoNote + '\n\nNhận: ' + names + warnComment)) return;
+        + textNote + imgNote + '\n\nNhận: ' + names + warnComment)) return;
       clearHighlightRowsNow();
       sendConfirmed = true;
     } finally {
@@ -15825,8 +16117,6 @@
               <button class="b b-gray" id="ssb-img-clear" style="display:none">✕ Bỏ ảnh</button>
               <button class="b b-gray" id="ssb-img-files" title="Chọn NHIỀU ảnh từ máy (tối đa 7) — mỗi chat random 1 ảnh trong số đó (pool). Ảnh click trên trang / câu nhanh vẫn là 1 ảnh như cũ">📁 Nhiều ảnh</button>
               <input type="file" id="ssb-img-file-input" accept="image/*" multiple style="display:none">
-              <button class="b b-gray" id="ssb-video-btn" title="Đính kèm VIDEO — gửi qua FB-direct bridge v1.4.0 (mỗi chat tự tải video lên Facebook rồi bắn). Bấm lần nữa để bỏ video.">🎬 Video</button>
-              <input type="file" id="ssb-video-file" accept="video/*" style="display:none">
             </div>
             <div id="ssb-img-preview-wrap" style="display:none;margin:2px 0 4px"><img id="ssb-img-preview" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #475569;display:block" title="Ảnh đang chọn để gửi"></div>
             <div class="row" style="align-items:center">
@@ -16083,36 +16373,6 @@
         if (fs) setImgPool(fs);
         try { imgFileInput.value = ''; } catch (e) { /* ignore */ }
       });
-    }
-    // [v1.93.12.49] VIDEO đính kèm: chọn file -> luot gui ban video qua FB-direct bridge.
-    const videoBtn = root.getElementById('ssb-video-btn');
-    const videoInput = root.getElementById('ssb-video-file');
-    const refreshVideoBtn = () => {
-      if (!videoBtn) return;
-      videoBtn.textContent = state.videoAttach ? ('🎬 ' + state.videoAttach.name + ' ✕') : '🎬 Video';
-      videoBtn.title = state.videoAttach ? 'Bỏ video đính kèm' : 'Đính kèm VIDEO (gửi qua FB-direct bridge v1.4.0, mỗi chat tự tải video lên Facebook)';
-    };
-    if (videoBtn && videoInput) {
-      videoBtn.addEventListener('click', () => {
-        if (state.videoAttach) {
-          state.videoAttach = null;
-          refreshVideoBtn();
-          logLine('🎬 Đã bỏ video đính kèm.');
-          return;
-        }
-        try { videoInput.click(); } catch (e) { /* ignore */ }
-      });
-      videoInput.addEventListener('change', () => {
-        const f = videoInput.files && videoInput.files[0] ? videoInput.files[0] : null;
-        try { videoInput.value = ''; } catch (e) { /* ignore */ }
-        if (!f) return;
-        if (!String(f.type || '').startsWith('video/')) { logLine('⚠ File không phải video (' + (f.type || 'không rõ') + ') — bỏ qua.'); return; }
-        if (f.size > 16 * 1024 * 1024) { logLine('⚠ Video quá lớn (' + Math.round(f.size / 1048576) + 'MB) — tối đa 16MB để kịp tải lên trong lượt.'); return; }
-        state.videoAttach = { file: f, name: f.name || 'video.mp4', type: f.type || 'video/mp4', dataUrl: '' };
-        refreshVideoBtn();
-        logLine('🎬 Đã chọn video: ' + state.videoAttach.name + ' (' + Math.max(1, Math.round(f.size / 1024)) + 'KB) — lượt gửi sẽ bắn video qua FB-direct bridge (cần bridge v1.4.0).');
-      });
-      refreshVideoBtn();
     }
     // URL ảnh trên trang hay là bản thu nhỏ (_thumb) → gỡ hậu tố về ảnh GỐC
     const originalImgUrl = (u) => String(u || '').split('?')[0].replace(/_thumb(\.[a-z0-9]+)$/i, '$1');
