@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.65-w200.127-nolock-quota-realsim-wallwin
+// @version      1.93.12.66-w200.127-nolock-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM — mô phỏng tiến trình gửi thật của Pancake (mở hội thoại, API/Extension/Socket đúng thứ tự app, fill_admin_name/update_global_id/sync_conversation, check_inbox/contents-touch).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.65-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.66-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -7052,6 +7052,7 @@
   }
   async function tryFbMercurySubstitute(conv, text, photo, ctx, ownLock) {
     try {
+      if (ctx && ctx._mercRefusal) return ctx._mercRefusal; // [v1.93.12.66] refusal của lần mercury đầu trong cùng lượt gọi sendViaExtension — không bắn lại mercury lần 2
       if ((!text || !String(text).trim()) && !photo) return null; // [v1.93.12.50] chữ trống + không ảnh mới bỏ qua; có ảnh thì FB-mercury bắn tin-ảnh (kiểu AutoRMKT)
       const gid = ctx && ctx.gid;
       if (!gid || (ctx && ctx.gidFromPsid)) return null;
@@ -7086,7 +7087,7 @@
       catch (eB) { return null; }
       if (r && r.breakerSkip) {
         try { noteFbRejected(conv.id, 'Cầu dao nhóm chết: FB liên tục báo người nhận không có mặt'); } catch (eFb2) { /* ignore */ }
-        return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, error: 'FB liên tục báo người nhận không có mặt (mã 1545041) — bỏ qua Extension cho nhanh' };
+        return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, mercuryOnly: true, error: 'FB liên tục báo người nhận không có mặt (mã 1545041) — bỏ qua Extension cho nhanh' }; // [__TAG__] mercuryOnly: không tự nuôi cầu dao (xem chuỗi bù)
       }
       if (r && !r.ok && r.error === 'Đã dừng') return null; // [v1.93.12.64] làn xả hàng lúc dừng lượt — rơi về đường cũ thay vì chốt maybe oan
       const lat = Date.now() - t0;
@@ -7107,8 +7108,8 @@
           noteExtSendOutcome('responded', null, lat);
         } catch (eN2) { /* ignore */ }
         if (/1545041|không có mặt|isn't available/i.test(String(r.error || ''))) {
-          try { noteFbRejected(conv.id, 'FB-mercury trả 1545041 = FB từ chối nhận tin'); } catch (eFb) { /* ignore */ }
-          return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, error: errTxt };
+          /* [v1.93.12.66] Mercury 1545041 KHÔNG còn chốt khách chết tại đây. Đo 15:46 vs 15:51 (page 689375157595846): Ext gửi THẬT theo thread cứu 42/42 ca nó chạm tới, trong khi mercury (địa chỉ fbid:gid) + API #551 từ chối ~100% — refusal của mercury/API là từ chối theo cửa sổ/địa chỉ của KÊNH, không phải bằng chứng khách khóa nick. Trả marker để nơi gọi cho rơi xuống lệnh Ext thật (nơi duy nhất phán quyết được); nơi Ext thật không bắn được (breaker/permit) tự chuyển marker thành recipientUnavailable. Không ghi sổ noteFbRejected ở đây nữa để không chặn đường Ext dự phòng của chính nơi gọi. */
+          return { ok: false, sent: false, definiteFail: true, fbMercury: true, mercuryRefused1545: true, error: errTxt };
         }
         return { ok: false, sent: false, definiteFail: true, fbMercury: true, error: errTxt };
       }
@@ -7144,7 +7145,7 @@
     // chưa hề bắn lệnh Ext nào nên chuyển Socket/API là an toàn, không trùng.
     if (isExtBreakerOpen()) {
       const fbRes0 = await tryFbMercurySubstitute(conv, text, photo, ctx, false); // [v1.93.12.32] Ext chưa bắn byte nào ⇒ FB-direct thử thay 1 lần
-      if (fbRes0) return fbRes0;
+      if (fbRes0) return fbRes0.mercuryRefused1545 ? { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, mercuryOnly: true, error: fbRes0.error } : fbRes0; // [v1.93.12.66] Ext thật đang nghỉ (breaker mở) ⇒ không còn đường Ext để phân xử ⇒ mercury refusal là phán quyết cuối
       extTimeoutStats.skipped++;
       sendDiag.extOverloadSkips++; // [v1.92.40] đếm đúng chỗ (trước đây chỉ khai báo, không ai tăng)
       // [v1.92.40] Ghi dấu lên chat: nó CHƯA hề được gửi qua Ext, chỉ bị bộ ngắt chặn. Nếu không
@@ -7205,7 +7206,13 @@
     // để không bắn mercury ào ạt khi Extension đang khỏe.
     if (!state.stopRequested && globalUserId && (extLooksSlow() || (ctx && ctx.isBuRetry))) {
       const fbRes3 = await tryFbMercurySubstitute(conv, text, photo, ctx, false);
-      if (fbRes3) return fbRes3;
+      if (fbRes3 && fbRes3.mercuryRefused1545) {
+        /* [v1.93.12.66] Mercury từ chối 1545041 ⇒ cho rơi xuống lệnh Ext THẬT ngay dưới (địa chỉ theo thread, không theo gid) thay vì chốt khách chết. Chỉ khi page đã có ≥20 ca Ext THẬT liên tiếp bị 1545041 (buDeadStreak giờ chỉ đếm Ext thật — xem chuỗi bù) mới chốt theo mercury mà không xếp hàng Ext nữa: page chết thật vẫn cắt đuôi nhanh, page ngoài-cửa-sổ được Ext cứu như lượt 15:46. */
+        if ((buDeadStreak[String(pageId)] || 0) >= BU_DEAD_STREAK_LIMIT) {
+          return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, mercuryOnly: true, error: fbRes3.error };
+        }
+        ctx._mercRefusal = fbRes3; // giữ refusal để nhánh permit/breaker bên dưới dùng làm phán quyết cuối mà không bắn mercury lần 2
+      } else if (fbRes3) return fbRes3;
     }
     const token = getToken();
     let files;
@@ -7266,7 +7273,7 @@
       if (!extSendPermit) {
         const fbRes1 = state.stopRequested ? null : await tryFbMercurySubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.32] Ext chưa bắn (permit null) ⇒ FB-direct thử thay 1 lần
         if (!ownLock) releaseOutbound(conv.id);
-        if (fbRes1) return fbRes1;
+        if (fbRes1) return fbRes1.mercuryRefused1545 ? { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, mercuryOnly: true, error: fbRes1.error } : fbRes1; // [__TAG__] permit Ext không có ⇒ mercury refusal là phán quyết cuối
         if (state.stopRequested) return { ok: false, sent: false, error: 'Đã dừng' };
         extTimeoutStats.skipped++;
         return {
@@ -7311,7 +7318,7 @@
         const fbRes2 = state.stopRequested ? null : await tryFbMercurySubstitute(conv, text, photo, ctx, ownLock); // [v1.93.12.32] lệnh bị hủy trước khi bắn ⇒ FB-direct thử thay 1 lần
         releaseExtSendPermit(extSendPermit);
         if (!ownLock) releaseOutbound(conv.id);
-        if (fbRes2) return fbRes2;
+        if (fbRes2) return fbRes2.mercuryRefused1545 ? { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbMercury: true, mercuryOnly: true, error: fbRes2.error } : fbRes2; // [__TAG__] breaker mở trong lúc chờ lane ⇒ mercury refusal là phán quyết cuối
         extTimeoutStats.skipped++;
         return {
           ok: false, sent: false, skipExt: true, extBreakerOpen: true,
@@ -11434,7 +11441,7 @@
    * thì ngân sách mở lại ngay, không bao giờ đóng oan.
    * Vẫn giữ nguyên hệ quả: ca bị đóng ⇒ ⚠ "chưa gửi" + bảng TỔNG HỢP, KHÔNG chốt ❌ oan. */
   const extTry1545 = { tried: 0, saved: 0, closed: false, PROBE: 200, streak: 0, STREAK_MAX: 30,
-    unknown: 0, sinceProbe: 0, PROBE_REOPEN_EVERY: 200, closedWhy: '' };
+    unknown: 0, sinceProbe: 0, blockedN: 0, PROBE_REOPEN_EVERY: 200, closedWhy: '' }; // [__TAG__] blockedN: số ca Ext THẬT đã hoàn tất và bị chặn
   /* [v1.92.47] CẦU DAO ĐƯỜNG DÒ GLOBAL ID QUA EXTENSION — cùng loại ngân sách với `extTry1545`,
    * nhưng dành cho khâu DÒ chứ không phải khâu GỬI.
    * Bằng chứng ĐO ĐƯỢC:
@@ -11558,7 +11565,7 @@
      * KHÔNG đóng khi đã có `saved > 0` (Ext vẫn sống thì đừng tắt). */
     if (!extTry1545.closed) {
       extTry1545.tried++;
-      if (extTry1545.tried >= extTry1545.PROBE && extTry1545.saved === 0) closeExt1545('probe');
+      if (extTry1545.tried >= extTry1545.PROBE && extTry1545.saved === 0 && (extTry1545.blockedN || 0) >= 20) closeExt1545('probe'); // [__TAG__] 15:51: intends đạt 200 trong ~1s khi chưa ca Ext nào trả kết quả (adapter ~1 ca/s) ⇒ đóng oan, 894 ca bị đẩy sang API #551. Đòi thêm ≥20 bằng chứng Ext-thật hoàn tất; đóng theo kết quả (streak ở noteExt1545Fail) vẫn nguyên
       return;
     }
     /* Đã đóng ⇒ lần gọi này CHỈ xảy ra khi `extFallback1545Allowed()` vừa cho qua (ca dò lại).
@@ -11570,6 +11577,7 @@
   }
   function noteExt1545Fail() {
     if (extTry1545.closed) return;
+    extTry1545.blockedN = (extTry1545.blockedN || 0) + 1; // [v1.93.12.66] bằng chứng Ext-thật bị chặn ĐÃ HOÀN TẤT — phanh theo ý-định ở noteExt1545Attempt phải dựa vào số này, không dựa vào số đã-định-bắn
     extTry1545.streak = (extTry1545.streak || 0) + 1;
     const byStreak = extTry1545.streak >= extTry1545.STREAK_MAX && extTry1545.saved === 0;
     const byProbe = extTry1545.tried >= extTry1545.PROBE && extTry1545.saved === 0;
@@ -12811,7 +12819,7 @@
           const altCh = ordered.find((c) => c !== 'ext' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0)
             || remaining.find((c) => c !== 'ext' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0);
           if (altCh) { ch = altCh; done.push(ch); }
-          else { return { ch: 'ext', r: { ok: false, sent: false, recipientUnavailable: true, error: 'FB liên tục báo người nhận không có mặt (mã 1545041) — bỏ qua Extension cho nhanh' } }; }
+          else { return { ch: 'ext', r: { ok: false, sent: false, recipientUnavailable: true, mercuryOnly: true, error: 'FB liên tục báo người nhận không có mặt (mã 1545041) — bỏ qua Extension cho nhanh' } }; } // [__TAG__] mercuryOnly: không tự nuôi cầu dao
         }
         const r = (ch === 'ext')
           ? await sendViaExtension(conv, text, photo, buCtx)
@@ -12839,7 +12847,7 @@
         try {
           const _pidS = (buCtx.full && (buCtx.full.page_id || buCtx.full.pageId)) || conv.pageId || String(conv.id || '').split('_')[0];
           if (_pidS && r && r.ok) buDeadStreak[_pidS] = 0;
-          else if (_pidS && ch === 'ext' && r && (r.recipientUnavailable || /1545041/.test(String(r.error || '')))) buDeadStreak[_pidS] = (buDeadStreak[_pidS] || 0) + 1;
+          else if (_pidS && ch === 'ext' && r && !r.mercuryOnly && (r.recipientUnavailable || /1545041/.test(String(r.error || '')))) buDeadStreak[_pidS] = (buDeadStreak[_pidS] || 0) + 1; // [__TAG__] chỉ Ext THẬT bị 1545041 mới nuôi cầu dao — mercury/API refusal không tự nuôi chính nó
         } catch (eS) { /* ignore */ }
         // [v1.93.12.37] kênh bù trả 'Đã dừng' vì WALLWIN cắt lượt ⇒ không chốt ❌, không nối chuỗi bù tiếp — để sổ SÓT thu thập
         if (r && !r.ok && (r.error || '') === 'Đã dừng' && wallStopNow()) {{
@@ -12878,7 +12886,7 @@
         } else if (r && (r.recipientUnavailable || (ch === 'api' && r.code === 551)) && !hasMoreAfterSocket) {
           /* [v1.93.12.24] sendViaApi không gắn recipientUnavailable — #551 từ API là bằng chứng khách chết dứt khoát, ghi sổ như Ext 1545041. */
           if (ch === 'api' && r.code === 551) { try { noteFbRejected(conv.id, 'API: (#551) Người này hiện không có mặt'); } catch (eNf24) { /* ignore */ } }
-          if (conv.__extFallback1545) noteExt1545Outcome('blocked'); // Ext cũng bị chặn — đo tiếp
+          if (conv.__extFallback1545 && !r.mercuryOnly) noteExt1545Outcome('blocked'); // Ext cũng bị chặn — đo tiếp [__TAG__] mercuryOnly không tính là Ext bị chặn: bằng chứng phải từ lệnh Ext thật
           if (window && typeof window.__botfakeTrackStatus__ === 'function') window.__botfakeTrackStatus__(conv.id, 'fail');
           // ĐÂY là nơi tín hiệu "khách không nhận được" xuất hiện nhiều nhất (Extension trả
           // {"errorDescription":"Người này hiện không có mặt."}). Chỉ ĐẾM cho dòng chẩn đoán —
@@ -12887,7 +12895,7 @@
           logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được: '
             + clip((r && r.error) || 'lỗi không rõ', 220) /* [v1.93.12.42] như trên */ + ' — khách hiện không nhận được tin (không thử tiếp kênh khác)', '❌', conv.id);
         } else {
-          if (conv.__extFallback1545) noteExt1545Outcome('blocked');
+          if (conv.__extFallback1545 && !(r && r.mercuryOnly)) noteExt1545Outcome('blocked'); // [v1.93.12.66] như trên: mercuryOnly không phải bằng chứng Ext bị chặn
           logFailGrouped(name, 'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được: '
             + clip((r && r.error) || 'lỗi không rõ', 220) /* [v1.93.12.42] như trên */ + ' — sang kênh kế nếu còn', '❌', conv.id);
           // CHUỖI BÙ: kênh kế CHƯA thử (mỗi kênh đúng 1 lần — không lặp kênh vừa thua)
@@ -14486,7 +14494,7 @@
      * sang thì đặt sinceProbe = ngưỡng ⇒ đúng ca đầu cần Ext của lượt này được DÒ LẠI bằng
      * một lệnh thật; Ext cứu được ⇒ mở hẳn (noteExt1545Outcome 'saved'); Ext cũng bị chặn ⇒
      * đóng tiếp và các ca sau tính ❌/⚠ như cũ. Chi phí tối đa: 1 lệnh Ext thừa/lượt. */
-    extTry1545.tried = 0; extTry1545.saved = 0; extTry1545.streak = 0; extTry1545.unknown = 0;
+    extTry1545.tried = 0; extTry1545.saved = 0; extTry1545.streak = 0; extTry1545.unknown = 0; extTry1545.blockedN = 0;
     extTry1545.sinceProbe = extTry1545.closed ? extTry1545.PROBE_REOPEN_EVERY : 0;
     /* [v1.92.50] `photoUpStats` LÀ SỐ TÍCH LUỸ GIỮA CÁC LƯỢT — ĐÃ KIỂM CHỨNG, ĐO RA SAI.
      * Lô 2 413 chat (11:30) in "📷 12 362 ca · TB 1 312 ms · max 9 480 ms · lỗi 0";
