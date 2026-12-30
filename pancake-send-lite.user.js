@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.39-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.40-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.39-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.40-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -8274,15 +8274,17 @@
     if (conv.type !== 'comment') {
       const full = peekConv(conv) || conv;
       const idle = getConvIdleMs(conv, full);
-      if (Number.isFinite(idle) && idle > 86400000 && !isRecordCtx7Days(full)) {
+      const ctx7Hopeless = Number.isFinite(idle) && idle > 7 * 86400000; // [v1.93.12.40] idle >7 ngày: cờ ctx7 chắc chắn sai ⇒ API vô vọng — chốt chặn ngay, không bắn fetch vô ích (mốc sàn 2 ngày không chạm ngưỡng này)
+      if (Number.isFinite(idle) && idle > 86400000 && (!isRecordCtx7Days(full) || ctx7Hopeless)) {
         /* [v1.93.12.35] Chưa có dữ liệu ad_clicks ('unknown') thì NẠP rồi đánh giá lại thay vì
          * chặn oan: conv trong cửa sổ quảng cáo 7 ngày bị thiếu dữ liệu vẫn giao được qua API
          * khi gắn cờ (HAR send 2912 5: có cờ 31/32 thành công, thiếu cờ 9/1.180). Đã xác định
          * ngoài cửa sổ ('out') hoặc nạp xong vẫn không có cờ thì giữ nguyên hành vi cũ. */
-        if (convCtx7Class(full, conv) === 'unknown') {
+        if (convCtx7Class(full, conv) === 'unknown' && !ctx7Hopeless) { // [v1.93.12.40] >7d khỏi nạp ad_clicks
+
           try { await ensureConvCtx(full); } catch (e35) { /* ignore */ }
         }
-        if (!isRecordCtx7Days(full)) {
+        if (!isRecordCtx7Days(full) || ctx7Hopeless) { // [v1.93.12.40] >7d: windowClosed ngay
           return { ok: false, sent: false, windowClosed: true, error: 'Ngoài cửa sổ nhắn tin đã xác minh; không chuyển kênh' };
         }
       }
