@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.61-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.62-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.61-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.62-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -11753,7 +11753,10 @@
   // hàng đợi của Extension và đi sau đó — vì vậy kiểm chứng này CHỈ được phép
   // lật ⚠ thành ✅ khi thấy đúng tin trong lịch sử. Không thấy tin thì vẫn giữ
   // ⚠, không bắn cứu, không mở khóa outbound (tránh trùng tuyệt đối).
-  const EXT_VERIFY_DELAY_MS = 20000; // [v1.92.6] adapter timeout nay 2,5–9 s (suy từ p90) → 20 s vẫn dư ~11 s trước khi phân xử
+  const EXT_VERIFY_DELAY_MS = 6000; // [v1.93.12.62] Rút từ 20s (log 14:55: p90 chốt-lượt 51,6s, 682 ca >30s vì lượt đọc này):
+  // đường này CHỈ lật ⚠→✅ khi thấy tin trong lịch sử, không thấy thì chốt ⚠ như cũ — thuần chỉ-đọc,
+  // không bao giờ bắn lại ⇒ đọc sớm không sinh trùng. Số đo cũ ngay dưới: 1 338 ca kiểm chứng cứu 0.
+  // Mốc 6s vẫn sau timeout adapter thích ứng (2,5–9s tính từ lúc phát lệnh).
   // [v1.91.78] ĐỌC LẠI THEO NHỊP GIÃN cho ca Extension quá hạn.
   // Log lô 4296 tin: 27 ca kết thúc ở "⚠ bù không rõ kết quả" vì lần đọc DUY NHẤT
   // (sau ~20s) chưa thấy tin — nhưng "chưa thấy" ở 20s KHÔNG phải bằng chứng "chưa đi":
@@ -11813,7 +11816,7 @@
     // chỉ tốn request trên máy yếu.
     const left = (typeof roundsLeft === 'number') ? roundsLeft : 1;
     const isRecheck = !!recheck; // lần đọc lại: KHÔNG cộng vào thống kê chốt
-    const delayMs = (delayOverride || EXT_VERIFY_DELAY_MS) + Math.floor(Math.random() * 5000); // rải nhịp khi timeout theo cụm
+    const delayMs = (delayOverride || EXT_VERIFY_DELAY_MS) + Math.floor(Math.random() * 3000); // rải nhịp khi timeout theo cụm
     bgClock.wait(delayMs).then(async () => {
       let _absentFullThread = false; // [v1.93.12.24] vòng đọc này lấy được TRỌN thread (<25 tin) và không thấy tin ⇒ vắng mặt là bằng chứng thật, đủ điều kiện gửi bù
       try {
@@ -11836,7 +11839,7 @@
           + '/conversations/' + encodeURIComponent(convId)
           + '/messages?customer_id=' + encodeURIComponent(custId)
           + '&user_view=true&is_new_api=true&separate_pos=true';
-        const res = await ctxFetchLane(() => fetchJson(url, 1, { timeoutMs: 8000 }));
+        const res = await ctxFetchLane(() => fetchJson(url, 1, { timeoutMs: 5000 })); // [v1.93.12.62] đọc-lịch-sử quá hạn thì unknown=⚠ như cũ, cắt thời gian treo
         if (!res || !res.ok || !res.data || res.data.success === false) {
           if (!isRecheck) extTimeoutStats.unknown++;
           extClaimUnsure[String(conv.id)] = true; // [v1.93.2] không đọc được ⇒ không được chốt ❌
