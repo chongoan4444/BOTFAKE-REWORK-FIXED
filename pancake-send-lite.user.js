@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.51-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.52-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.51-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.52-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6921,6 +6921,17 @@
   let sockRampSkipped = 0;
   let sockRampSkippedTail = 0;
   let sockRampSkippedNoAck = 0;
+  /* [v1.93.12.52] RAMP-UP NHỊP ĐẦU LƯỢT cho lô lớn (>500 chat): lane Socket khởi đầu ở
+   * SOCK_RAMP_START (32) thay vì 64, giữ nhịp khởi đầu trong SOCK_RAMP_WARMUP_MS đầu lượt
+   * và giãn tối thiểu SOCK_RAMP_STEP_GAP_MS giữa 2 lần nới. Log 13:34 (16.844 chat): lane
+   * leo 64→128 ngay trong ~10s đầu (956 ACK nhanh) rồi FB đóng tường — ✅ đứng yên ở 962
+   * suốt lượt. Lô nhỏ (<=500) gửi xong trong vài giây nên giữ nguyên nhịp cũ. */
+  const SOCK_RAMP_START = 32;
+  const SOCK_RAMP_WARMUP_MS = 8000;
+  const SOCK_RAMP_STEP_GAP_MS = 1500;
+  let sockRampRunStartAt = 0;
+  let sockLastRampAt = 0;
+  let sockRampBigBatch = false;
   const sockRecentOutcome = []; // 'ok' | 'rejected' | 'noack' — cửa sổ ngắn để canh no-ACK gần đây
   function noteRecentOutcome(kind) {
     if (kind !== 'ok' && kind !== 'rejected' && kind !== 'noack') return;
@@ -6946,6 +6957,14 @@
     } catch (e) { return SOCKET_LANE_MAX; }
   }
   function rampAllowed() {
+    /* [v1.93.12.52] Ramp-up đầu lượt (lô lớn): chưa nới lane trong 8s đầu và giãn ≥1,5s
+     * giữa 2 lần nới. Không tính vào bộ đếm sockRampSkipped để chẩn đoán p95/no-ACK ở
+     * TỔNG HỢP không bị nhiễu. */
+    if (sockRampBigBatch) {
+      const nowRamp = Date.now();
+      if (sockRampRunStartAt && nowRamp - sockRampRunStartAt < SOCK_RAMP_WARMUP_MS) return false;
+      if (sockLastRampAt && nowRamp - sockLastRampAt < SOCK_RAMP_STEP_GAP_MS) return false;
+    }
     const p95 = sockAckP95();
     if (p95 && p95 > SOCK_RAMP_P95_MAX_MS) { sockRampSkipped++; sockRampSkippedTail++; return false; }
     const noack = sockRecentNoAckCount();
@@ -7326,6 +7345,7 @@
         if (pid) { delete pageAckTimeoutRun[pid]; delete pageAckHoldExpired[pid]; delete pageAckSilentRun[pid]; if (pageAckDeadAt[pid]) { socketPickDiag.probeOk++; delete pageAckDeadProbeAt[pid]; } delete pageAckDeadAt[pid]; }
         if (ctl.fastOk >= 50 && lane.getLimit() < sockLaneCapNow() && rampAllowed()) {
           ctl.fastOk = 0;
+          sockLastRampAt = Date.now(); // [v1.93.12.52] giãn nhịp nới (ramp-up đầu lượt)
           const prevLimit = lane.getLimit();
           const next = lane.setLimit(prevLimit + 8);
           // [v1.92.14] SÀN BỊ CẦU DAO HẠ THÌ KHÔNG BAO GIỜ HỒI — hạ là vĩnh viễn tới khi F5.
@@ -7409,6 +7429,7 @@
           ctl.noAckStreak = 0;
           if (ctl.fastOk >= 50 && lane.getLimit() < sockLaneCapNow() && rampAllowed()) {
             ctl.fastOk = 0;
+            sockLastRampAt = Date.now(); // [v1.93.12.52] giãn nhịp nới (ramp-up đầu lượt)
             lane.setLimit(lane.getLimit() + 8);
           }
         } else {
@@ -8046,7 +8067,7 @@
     const pid = String(pageId || '');
     if (!pid) return socketLane;
     if (!pageSocketLanes[pid]) {
-      pageSocketLanes[pid] = makeAdaptivePriorityLane(SOCKET_LANE_MIN, SOCKET_LANE_HARD_FLOOR, SOCKET_LANE_MAX); // [v1.93.12.25] khởi đầu 64/page thay vì 256: lô 12:04 (13.899 chat) ACK p50 12s ngay từ wave 1 ở 256 — nới +8/20 ACK nhanh (rampAllowed: p95<=2200 + 50 ca gần nhất không no-ACK) vẫn lên được 256 khi kênh khoẻ
+      pageSocketLanes[pid] = makeAdaptivePriorityLane(sockRampBigBatch ? SOCK_RAMP_START : SOCKET_LANE_MIN, SOCKET_LANE_HARD_FLOOR, SOCKET_LANE_MAX); /* [v1.93.12.52] lô lớn đang ramp-up ⇒ lane mới khởi đầu 32 */ // [v1.93.12.25] khởi đầu 64/page thay vì 256: lô 12:04 (13.899 chat) ACK p50 12s ngay từ wave 1 ở 256 — nới +8/20 ACK nhanh (rampAllowed: p95<=2200 + 50 ca gần nhất không no-ACK) vẫn lên được 256 khi kênh khoẻ
       socketPageLaneCtl[pid] = { fastOk: 0, slowAck: 0, noAckStreak: 0 };
     }
     return pageSocketLanes[pid];
@@ -12121,7 +12142,12 @@
          * Feedback ACK về quá trễ để cứu một lô phát trong ~12s — phòng ngừa phải là
          * feedforward: khởi đầu 64/page rồi leo theo ACK thật trong lô, tới trần
          * sockLaneCapNow(). p95Prev chỉ còn để in chẩn đoán. */
-        const capStart = SOCKET_LANE_MIN;
+        /* [v1.93.12.52] Ramp-up đầu lượt: lô lớn (>500) khởi đầu lane ở SOCK_RAMP_START +
+         * ghi mốc lượt (rampAllowed giữ nhịp 8s đầu, giãn ≥1,5s giữa 2 lần nới). targets
+         * đã chốt ở trên ⇒ length là cỡ lô thật của lượt này. */
+        sockRampBigBatch = !!(targets && targets.length > 500);
+        sockRampRunStartAt = Date.now(); sockLastRampAt = 0;
+        const capStart = sockRampBigBatch ? SOCK_RAMP_START : SOCKET_LANE_MIN;
         const clamped = [];
         Object.keys(pageSocketLanes).forEach((pid) => {
           const lane = pageSocketLanes[pid];
@@ -12133,7 +12159,7 @@
           logLine('🐢 Làn Socket mang từ lô trước bị hạ về ' + capStart + ' để lượt mới tự đánh giá lại từ đầu: ' + clamped.join(' · ')
             + ' — ' + (p95Prev ? ('ACK p95 lô trước ' + p95Prev + 'ms')
               : 'chưa đủ mẫu ACK')
-            + ' ⇒ khởi đầu 64/page, ACK ổn định thì lane tự leo trong lô tới trần quy mô lô.');
+            + ' ⇒ khởi đầu ' + capStart + '/page' + (sockRampBigBatch ? ' (ramp-up đầu lượt: giữ nhịp 8s đầu, giãn ≥1,5s giữa 2 lần nới)' : '') + ', ACK ổn định thì lane tự leo trong lô tới trần quy mô lô.');
         }
       }
     } catch (eLane) { /* ignore */ }
