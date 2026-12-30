@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.40-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.41-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.40-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.41-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -9357,6 +9357,12 @@
       return true;
     } catch (eWg) { return false; }
   }
+  // [v1.93.12.41] Phân biệt 'dừng vì TƯỜNG' (WALLWIN/v1 cắt lượt) với 'bấm Dừng tay': cả hai cùng
+  // đặt state.stopRequested, nhưng chat bị cắt dở vì tường là CHƯA GỬI XONG — phải để sổ SÓT
+  // thu thập (lượt sau gửi lại), không chốt ❌ như lô 12:03 .36 (hàng nghìn ca ❌ 'Đã dừng').
+  function wallStopNow() {
+    try { return !!(wallGuard.triggered && wallGuard.armRunSeq === runSeq); } catch (eWs) { return false; }
+  }
 
   const waveDiag = {
     waveSize: 0, configuredGapMs: 0, quickEnabled: false, plannedWaves: 0, wavesStarted: 0,
@@ -10354,8 +10360,14 @@
       buRetryTimer[conv.id] = null;
       if (myRun !== runSeq) return; // có lượt gửi mới — bù của lượt cũ bỏ (tránh gửi lẫn 2 lượt)
       if (state.stopRequested) {
-        trackStatus(conv.id, 'fail');
-        logLine('⏸ ' + name + ' — bỏ bù (đang dừng).');
+        // [v1.93.12.41] Dừng vì TƯỜNG (WALLWIN) ⇒ chat đang bù dở = chưa gửi xong: KHÔNG chốt ❌
+        // (chốt ❌ loại khỏi sổ SÓT, trái lời hứa ở dòng 🔴 TƯỜNG) — để trống kết quả, sổ SÓT thu
+        // thập, lượt sau gửi lại. Chỉ bấm Dừng tay mới chốt ❌ như cũ. Log gộp ×N thay vì từng dòng
+        // (lô 12:03 lite1 .36 nổ tường giữa chừng in hàng nghìn dòng 'bỏ bù' ngập log).
+        const wallStop41 = wallStopNow();
+        if (!wallStop41) trackStatus(conv.id, 'fail');
+        if (wallStop41) { try { clearBgPending(conv.id); } catch (eWs41) { /* ignore */ } }
+        logFailGrouped(name, wallStop41 ? 'bỏ bù (dừng vì tường — chưa gửi xong, lượt sau gửi lại từ sổ SÓT)' : 'bỏ bù (đang dừng)', '⏸', conv.id);
         return;
       }
       if (deliveredIds[conv.id]) return; // trong lúc chờ, tin đã đến nơi qua đường khác — thôi
@@ -10397,12 +10409,24 @@
         if (out && out.delivered) return; // đã hủy bù vì tin đến nơi / đã chốt cuối — không chốt lỗi
         if (!out || !out.ch) {
           // bước chuẩn bị bù văng lỗi (lane trả {ok:false}) — phải chốt, không im lặng kẹt pending
+          // [v1.93.12.41] lane xả hàng vì DỪNG VÌ TƯỜNG (error 'Đã dừng') ⇒ không chốt ❌ — để sổ SÓT thu thập
+          if (wallStopNow() && /Đã dừng/.test(String((out && out.error) || ''))) {
+            try { clearBgPending(conv.id); } catch (eWs41b) { /* ignore */ }
+            logFailGrouped(name, 'bỏ bù (dừng vì tường — chưa gửi xong, lượt sau gửi lại từ sổ SÓT)', '⏸', conv.id);
+            return;
+          }
           trackStatus(conv.id, 'fail');
           logFailGrouped(name, 'bù lỗi: ' + clip((out && out.error) || 'không rõ', 90), '❌', conv.id);
           return;
         }
         const ch = out.ch;
         const r = out.r;
+        // [v1.93.12.41] kênh bù trả 'Đã dừng' vì WALLWIN cắt lượt ⇒ không chốt ❌, không nối chuỗi bù tiếp — để sổ SÓT thu thập
+        if (r && !r.ok && (r.error || '') === 'Đã dừng' && wallStopNow()) {{
+          try {{ clearBgPending(conv.id); }} catch (eWsC) {{ /* ignore */ }}
+          logFailGrouped(name, 'bỏ bù (dừng vì tường — chưa gửi xong, lượt sau gửi lại từ sổ SÓT)', '⏸', conv.id);
+          return;
+        }}
         const hasMoreAfterSocket = (ch === 'socket') && remaining.some((c) => c !== 'socket' && triedCh.indexOf(c) < 0 && done.indexOf(c) < 0); // [v1.93.12.35] bỏ !isApi551: ca gốc API #551 vẫn thử Ext trong bu (đúng quy trình gửi tay)
         if (r && r.ok) {
           markDelivered(conv.id, ch);
