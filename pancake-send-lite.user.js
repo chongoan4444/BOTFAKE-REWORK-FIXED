@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.52-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.53-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.52-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.53-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -5822,19 +5822,128 @@
    * Bridge vắng/lỗi nội bộ ⇒ null ⇒ rơi về đường cũ (bỏ qua Ext), không đổi hành vi.
    * FB trả lỗi dứt khoát ⇒ tính như Ext đã thử 1 lần (bu đi kênh kế ngay).
    * Bridge timeout ⇒ "không rõ" như Ext timeout (kiểm chứng lịch sử nền, cấm bắn thêm). */
+  /* [v1.93.12.53] FB-DIRECT MEDIA (bridge v1.4.0): kiem tra phien ban bridge (anh/video can >=1.4.0
+   * vi ban cu bo qua images/video -> se gui chu tro am tham), doc anh thanh dataUrl cho bridge
+   * tu tai len mercury, va VIDEO qua FB-direct (duong ban video duy nhat — mau AutoRMKT:
+   * moi chat tu tai video len Facebook roi ban video_ids, khong dung lai ma video giua cac khach). */
+  function fbDirectBridgeOk(minMinor) {
+    try {
+      const b = window.__botfakeFbDirect;
+      if (!b || typeof b.send !== 'function' || typeof b.ping !== 'function') return false;
+      const v = String(((b.ping() || {}).version) || '');
+      const p = v.split('.').map((x) => parseInt(x, 10) || 0);
+      const need = (minMinor == null ? 4 : minMinor);
+      return p[0] > 1 || (p[0] === 1 && p[1] >= need);
+    } catch (e) { return false; }
+  }
+  async function photoToDataUrl(photo) {
+    try {
+      if (!photo || !photo.url) return null;
+      const res = await fetch(photo.url);
+      if (!res || !res.ok) return null;
+      const blob = await res.blob();
+      if (!blob || blob.size > 8 * 1024 * 1024) return null;
+      const dataUrl = await new Promise((res2, rej) => {
+        const fr = new FileReader();
+        fr.onload = () => res2(String(fr.result || ''));
+        fr.onerror = rej;
+        fr.readAsDataURL(blob);
+      });
+      return dataUrl ? { dataUrl, type: blob.type || 'image/jpeg' } : null;
+    } catch (e) { return null; }
+  }
+  async function videoAttachDataUrl() {
+    try {
+      const v = state.videoAttach;
+      if (!v || !v.file) return null;
+      if (v.dataUrl) return v.dataUrl;
+      const du = await new Promise((res, rej) => {
+        const fr = new FileReader();
+        fr.onload = () => res(String(fr.result || ''));
+        fr.onerror = rej;
+        fr.readAsDataURL(v.file);
+      });
+      if (du) v.dataUrl = du;
+      return du || null;
+    } catch (e) { return null; }
+  }
+  async function sendViaFbDirectVideo(conv, text, opts) {
+    const t0 = Date.now();
+    try {
+      if (!state.videoAttach) return null;
+      const bridge = window.__botfakeFbDirect;
+      if (!bridge || typeof bridge.send !== 'function' || !fbDirectBridgeOk(4)) {
+        return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video cần BOTFAKE FB-DIRECT BRIDGE v1.4.0 (bản đang cài thiếu/cũ) — bỏ qua video lượt này, không gửi chữ trơ thay thế' };
+      }
+      const pageId = (conv && (conv.pageId || String(conv.id).split('_')[0])) || '';
+      if (!pageId) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không xác định được pageId' };
+      const ctx = {};
+      const full = await ctxFull(conv, ctx);
+      if (!full) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không lấy được thông tin đoạn chat' };
+      const pid2 = full.page_id || full.pageId || conv.pageId || pageId;
+      let threadId = full.thread_id || full.threadId;
+      if (!threadId && typeof window.__syncMissingThreadId__ === 'function') {
+        try { threadId = await window.__syncMissingThreadId__(pid2, full.id || conv.id); } catch (e) { /* ignore */ }
+      }
+      ctx.threadId = threadId || null;
+      ctx.threadResolved = true;
+      if (!threadId) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không tìm thấy thread_id' };
+      if (!ctx.gidResolved) { ctx.gid = await resolveGlobalId(full, threadId, conv.id, conv.fromPsid, false, ctx); ctx.gidResolved = true; }
+      const gid = ctx.gid;
+      if (!gid || ctx.gidFromPsid) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không có global_id thật (FB-direct bắt buộc gid thật)' };
+      const du = await videoAttachDataUrl();
+      if (!du) return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video: không đọc được file video đính kèm' };
+      if (!acquireOutbound(conv.id)) return dupBlockedResult(conv.id);
+      sendDiag.fbDirectTry = (sendDiag.fbDirectTry || 0) + 1;
+      let r = null;
+      try { r = await bridge.send({ pageId: String(pid2), gid: String(gid), text: String(text || ''), video: { dataUrl: du, type: state.videoAttach.type || 'video/mp4', name: state.videoAttach.name || 'video.mp4' } }); }
+      catch (eB) { r = null; }
+      const lat = Date.now() - t0;
+      if (r && r.ok) {
+        sendDiag.fbDirectOk = (sendDiag.fbDirectOk || 0) + 1;
+        try { noteExtSendOutcome('responded', null, lat); } catch (e) { /* ignore */ }
+        return { ok: true, sent: true, sendBy: 'ext', fbDirect: true, id: r.messageId || '' };
+      }
+      if (r && r.definitive) {
+        releaseOutbound(conv.id);
+        try { noteExtSendOutcome('responded', null, lat); } catch (e) { /* ignore */ }
+        const errTxt = '🎬 FB-direct video: ' + (r.error || 'FB từ chối video');
+        if (/1545041|không có mặt|isn't available/i.test(String(r.error || ''))) {
+          try { noteFbRejected(conv.id, 'FB-direct video trả 1545041 = FB từ chối nhận tin'); } catch (e) { /* ignore */ }
+          return { ok: false, sent: false, definiteFail: true, recipientUnavailable: true, deadUserHint: true, fbDirect: true, error: errTxt };
+        }
+        return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: errTxt };
+      }
+      try { noteExtSendOutcome('timeout', null, lat); } catch (e) { /* ignore */ }
+      try { extTimeoutStats.timeout++; } catch (e) { /* ignore */ }
+      try { scheduleExtTimeoutVerify(conv, text, null, t0); } catch (e) { /* ignore */ }
+      return { ok: false, sent: 'maybe', fbDirect: true, error: '🎬 FB-direct video không phản hồi — không gửi thêm để tránh trùng' };
+    } catch (e) {
+      return { ok: false, sent: false, definiteFail: true, fbDirect: true, error: '🎬 Video lỗi nội bộ: ' + (e && e.message || e) };
+    }
+  }
   async function tryFbDirectSubstitute(conv, text, photo, ctx, ownLock) {
     try {
-      if (photo || !text || !String(text).trim()) return null;
+      if (!text || !String(text).trim()) return null; // [v1.93.12.53] ảnh qua FB-direct xử lý ở dưới (cần bridge v1.4.0)
       const gid = ctx && ctx.gid;
       if (!gid || (ctx && ctx.gidFromPsid)) return null;
       const bridge = window.__botfakeFbDirect;
       if (!bridge || typeof bridge.send !== 'function') return null;
       const pageId = (conv && (conv.pageId || String(conv.id).split('_')[0])) || '';
       if (!pageId) return null;
+      // [v1.93.12.53] Kèm ảnh qua FB-direct: cần bridge >=1.4.0 (upload mercury). Ảnh không
+      // đọc được (CORS/qua cỡ) ⇒ return null giữ hành vi cũ (rơi về đường cũ).
+      let imagesArg = null;
+      if (photo) {
+        if (!fbDirectBridgeOk(4)) return null;
+        const pd = await photoToDataUrl(photo);
+        if (!pd) return null;
+        imagesArg = [{ dataUrl: pd.dataUrl, type: pd.type, name: 'image.jpg' }];
+      }
       sendDiag.fbDirectTry = (sendDiag.fbDirectTry || 0) + 1;
       const t0 = Date.now();
       let r = null;
-      try { r = await bridge.send({ pageId: String(pageId), gid: String(gid), text: String(text) }); }
+      try { r = await bridge.send({ pageId: String(pageId), gid: String(gid), text: String(text), images: imagesArg }); }
       catch (eB) { return null; }
       const lat = Date.now() - t0;
       if (r && r.ok) {
@@ -8311,6 +8420,14 @@
     const ownerRun = runSeq;
     if (!conv || !conv.id || !activeTargetIds.has(String(conv.id))) return { ok: false, sent: false, error: 'Chat không thuộc lượt gửi' };
     if (!await reserveSafeSendSlot(ownerRun)) return { ok: false, sent: false, notStarted: true, error: 'Đã dừng trước khi gửi' };
+    // [v1.93.12.53] VIDEO: có video đính kèm ⇒ FB-direct bridge là đường bắn duy nhất
+    // (Socket/Ext/API không bắn video) — chặn tại đầu, không rơi xuống chuỗi kênh thường.
+    // Đánh dấu theo runSeq để câu nhanh nhiều đoạn / lượt dò lại không bắn video hai lần.
+    if (state.videoAttach && conv && conv.type !== 'comment' && conv.__fbVideoOnce !== runSeq) {
+      conv.__fbVideoOnce = runSeq;
+      const vr = await sendViaFbDirectVideo(conv, text, opts);
+      if (vr) return vr;
+    }
     if (conv.type !== 'comment') {
       const full = peekConv(conv) || conv;
       const idle = getConvIdleMs(conv, full);
@@ -12040,6 +12157,7 @@
       const warnComment = nComment
         ? '\n\n⚠ Trong đó ' + nComment + ' chat loại BÌNH LUẬN — sẽ gửi dưới dạng TRẢ LỜI BÌNH LUẬN (công khai dưới bài viết)!'
         : '';
+      const videoNote = state.videoAttach ? ('\n\n🎬 Kèm video: ' + state.videoAttach.name + ' (bắn qua FB-direct bridge — chat bình luận vẫn gửi như cũ, không kèm video)') : '';
       const imgNote = imgState ? '\n\n📷 Kèm ảnh: ' + ((Array.isArray(state.imagePool) && state.imagePool.length > 1) ? ('POOL ' + state.imagePool.length + ' ảnh — mỗi chat random 1 ảnh: ' + state.imagePool.map((p) => p.name).join(', ')) : (imgState.name || 'ảnh'))
         : (state.quickReply && state.quickReply.items && state.quickReply.items.length)
           ? '\n\n⚡ Câu nhanh "' + state.quickReply.shortcut + '" — ' + state.quickReply.items.length + ' ảnh (bắt bằng Alt+Q)' : '';
@@ -12051,7 +12169,7 @@
       if (!confirm('Gửi ' + (textsAll.length > 1 ? textsAll.length + ' nội dung' : (textsAll.length ? '1 câu' + modeTag : 'ảnh'))
         + ' tới ' + targets.length + ' đoạn chat đã chọn?\n\n'
         + (textsAll.length === 1 ? '“' + (useClipboardMode ? textsAll[0] : clip(textsAll[0] || '(chỉ gửi ảnh)', 160)) + '”' : '(mỗi câu đúng nội dung đã lưu)')
-        + textNote + imgNote + '\n\nNhận: ' + names + warnComment)) return;
+        + textNote + imgNote + videoNote + '\n\nNhận: ' + names + warnComment)) return;
       clearHighlightRowsNow();
       sendConfirmed = true;
     } finally {
@@ -13010,6 +13128,8 @@
               <button class="b b-gray" id="ssb-img-clear" style="display:none">✕ Bỏ ảnh</button>
               <button class="b b-gray" id="ssb-img-files" title="Chọn NHIỀU ảnh từ máy (tối đa 7) — mỗi chat random 1 ảnh trong số đó (pool). Ảnh click trên trang / câu nhanh vẫn là 1 ảnh như cũ">📁 Nhiều ảnh</button>
               <input type="file" id="ssb-img-file-input" accept="image/*" multiple style="display:none">
+              <button class="b b-gray" id="ssb-video-btn" title="Đính kèm VIDEO — gửi qua FB-direct bridge v1.4.0 (mỗi chat tự tải video lên Facebook rồi bắn). Bấm lần nữa để bỏ video.">🎬 Video</button>
+              <input type="file" id="ssb-video-file" accept="video/*" style="display:none">
             </div>
             <div id="ssb-img-preview-wrap" style="display:none;margin:2px 0 4px"><img id="ssb-img-preview" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #475569;display:block" title="Ảnh đang chọn để gửi"></div>
             <div class="row" style="align-items:center">
@@ -13265,6 +13385,36 @@
         if (fs) setImgPool(fs);
         try { imgFileInput.value = ''; } catch (e) { /* ignore */ }
       });
+    }
+    // [v1.93.12.53] VIDEO đính kèm: chọn file -> luot gui ban video qua FB-direct bridge.
+    const videoBtn = root.getElementById('ssb-video-btn');
+    const videoInput = root.getElementById('ssb-video-file');
+    const refreshVideoBtn = () => {
+      if (!videoBtn) return;
+      videoBtn.textContent = state.videoAttach ? ('🎬 ' + state.videoAttach.name + ' ✕') : '🎬 Video';
+      videoBtn.title = state.videoAttach ? 'Bỏ video đính kèm' : 'Đính kèm VIDEO (gửi qua FB-direct bridge v1.4.0, mỗi chat tự tải video lên Facebook)';
+    };
+    if (videoBtn && videoInput) {
+      videoBtn.addEventListener('click', () => {
+        if (state.videoAttach) {
+          state.videoAttach = null;
+          refreshVideoBtn();
+          logLine('🎬 Đã bỏ video đính kèm.');
+          return;
+        }
+        try { videoInput.click(); } catch (e) { /* ignore */ }
+      });
+      videoInput.addEventListener('change', () => {
+        const f = videoInput.files && videoInput.files[0] ? videoInput.files[0] : null;
+        try { videoInput.value = ''; } catch (e) { /* ignore */ }
+        if (!f) return;
+        if (!String(f.type || '').startsWith('video/')) { logLine('⚠ File không phải video (' + (f.type || 'không rõ') + ') — bỏ qua.'); return; }
+        if (f.size > 16 * 1024 * 1024) { logLine('⚠ Video quá lớn (' + Math.round(f.size / 1048576) + 'MB) — tối đa 16MB để kịp tải lên trong lượt.'); return; }
+        state.videoAttach = { file: f, name: f.name || 'video.mp4', type: f.type || 'video/mp4', dataUrl: '' };
+        refreshVideoBtn();
+        logLine('🎬 Đã chọn video: ' + state.videoAttach.name + ' (' + Math.max(1, Math.round(f.size / 1024)) + 'KB) — lượt gửi sẽ bắn video qua FB-direct bridge (cần bridge v1.4.0).');
+      });
+      refreshVideoBtn();
     }
     // URL ảnh trên trang hay là bản thu nhỏ (_thumb) → gỡ hậu tố về ảnh GỐC
     const originalImgUrl = (u) => String(u || '').split('?')[0].replace(/_thumb(\.[a-z0-9]+)$/i, '$1');
