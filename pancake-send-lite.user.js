@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.72-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.73-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.72-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.73-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6289,6 +6289,158 @@
       return { ok: false, sessionPre: true, error: 'FB-business lỗi nội bộ: ' + ((e && e.message) || e) };
     }
   }
+  /* [v1.93.12.73] DÒ GID QUA PHIÊN BUSINESS (2 chiến lược đầu của Extension, class Ee trong
+   * background 0.5.62) để đường bù thiếu-gid gửi song song thay vì xếp hàng adapter ~1 ca/s:
+   *  (1) PagesManagerInboxAdminAssignerRootQuery {pageID, commItemID:threadId} → data.commItem.target_id
+   *  (2) PagesManagerInboxQueryUtilCommItemHeaderMercuryQuery {pageID, messageThreadID:threadKey}
+   *      + cquick/cquick_token → data.page.page_comm_item_for_message_thread.target_id
+   * POST https://business.facebook.com/api/graphql/ đúng định dạng class J.graphql của ext.
+   * doc_id không hardcode (FB xoay vòng): rút từ HTML inbox + các file JS của trang inbox
+   * bằng đúng regex loadResource của ext, dừng ngay khi đủ cả hai. Thiếu doc_id / lỗi mạng /
+   * "Rate limit exceeded" ⇒ trả '' và nơi gọi rơi xuống Extension như cũ — không đổi hành vi. */
+  let fbBizDocIdOkLogged = false; let fbBizDocIdFailLogged = false;
+  function fbBizDigDocId(txt, nm) {
+    if (!txt) return '';
+    const esc = String(nm).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let m = txt.match(new RegExp('operationKind:"[^"]*",name:"' + esc + '",id:"(\\d+)"'));
+    if (!m) m = txt.match(new RegExp('id:"(\\d+)",(?:[^:]+:.+,)?name:"' + esc + '"'));
+    if (!m) m = txt.match(new RegExp('__d\\("' + esc + '"[^)]*?id:"(\\d+)"'));
+    return m ? m[1] : '';
+  }
+  async function fbBizLoadDocIds(cfg, html) {
+    const NAMES = [['PagesManagerInboxAdminAssignerRootQuery', 'docAssigner'], ['PagesManagerInboxQueryUtilCommItemHeaderMercuryQuery', 'docHeader']];
+    const digAll = (txt) => { NAMES.forEach(([nm, key]) => { if (!cfg[key]) { const v = fbBizDigDocId(txt, nm); if (v) cfg[key] = v; } }); };
+    digAll(html);
+    try { digAll(String(html || '').replace(/\\"/g, '"')); } catch (e) { /* ignore */ }
+    if (cfg.docAssigner && cfg.docHeader) return cfg;
+    const srcs = [];
+    try {
+      const re = /<script[^>]+src="([^"]+)"/g; let mm;
+      while ((mm = re.exec(html)) && srcs.length < 64) {
+        const u = String(mm[1] || '').replace(/&amp;/g, '&');
+        if (u) srcs.push(u.indexOf('http') === 0 ? u : ('https://business.facebook.com' + (u.charAt(0) === '/' ? u : '/' + u)));
+      }
+    } catch (e) { /* ignore */ }
+    for (let i = 0; i < srcs.length && !(cfg.docAssigner && cfg.docHeader); i += 8) {
+      await Promise.all(srcs.slice(i, i + 8).map(async (u) => {
+        try { const r = await fbGmXhr({ method: 'GET', url: u, timeout: 15000 }); digAll(String(r.responseText || '')); } catch (e) { /* ignore */ }
+      }));
+    }
+    if (cfg.docAssigner || cfg.docHeader) {
+      if (!fbBizDocIdOkLogged) {
+        fbBizDocIdOkLogged = true; fbBizDocIdFailLogged = false;
+        try { logLine('🧭 FB-business: đã tìm được doc_id dò global_id qua Business (assigner ' + (cfg.docAssigner ? 'xong' : 'thiếu') + ' · header ' + (cfg.docHeader ? 'xong' : 'thiếu') + ').'); } catch (e) { /* ignore */ }
+      }
+    } else if (!fbBizDocIdFailLogged) {
+      fbBizDocIdFailLogged = true; fbBizDocIdOkLogged = false;
+      try { logLine('🧭 FB-business: chưa tìm được doc_id dò gid trong JS của inbox — đường dò-gid-qua-business tạm tắt, vẫn rơi xuống Extension như cũ.'); } catch (e) { /* ignore */ }
+    }
+    return cfg;
+  }
+  async function fbBizEnsureDocIds(pageId, cfg) {
+    if (!cfg || (cfg.docAssigner && cfg.docHeader)) return cfg;
+    if (cfg._docTryAt && (Date.now() - cfg._docTryAt) < 30 * 60 * 1000) return cfg;
+    cfg._docTryAt = Date.now();
+    try {
+      const url = 'https://business.facebook.com/latest/inbox/all?asset_id=' + encodeURIComponent(String(pageId)) + '&mailbox_id=' + encodeURIComponent(String(pageId)) + '&nav_ref=diode_page_inbox';
+      const res = await fbGmXhr({ method: 'GET', url: url, timeout: 15000 });
+      await fbBizLoadDocIds(cfg, String(res.responseText || ''));
+    } catch (e) { /* ignore */ }
+    return cfg;
+  }
+  async function fbGidGraphQL(cfg, pageId, docName, docId, variables, extra) {
+    try {
+      const payload = {
+        __user: cfg.c_user,
+        __a: cfg.__a == null ? 1 : cfg.__a,
+        __req: fbGenReqId(),
+        __beoa: 0,
+        __spin_t: Date.now(),
+        __s: fbGenSessionMarker(),
+        av: String(pageId),
+        doc_id: String(docId),
+        variables: JSON.stringify(variables || {}),
+        fb_api_caller_class: 'RelayModern',
+        fb_api_req_friendly_name: docName,
+        __usid: cfg.usid || cfg.__usid
+      };
+      fbAppendOpt(payload, '__csr', cfg.__csr);
+      fbAppendOpt(payload, '__pc', cfg.__pc);
+      fbAppendOpt(payload, '__ccg', cfg.__ccg);
+      fbAppendOpt(payload, '__rev', cfg.__rev);
+      fbAppendOpt(payload, '__hsi', cfg.__hsi || cfg.hsi);
+      fbAppendOpt(payload, '__hs', cfg.__hs);
+      fbAppendOpt(payload, '__comet_req', cfg.__comet_req);
+      fbAppendOpt(payload, '__spin_r', cfg.__spin_r);
+      fbAppendOpt(payload, '__spin_b', cfg.__spin_b);
+      fbAppendOpt(payload, 'dpr', cfg.dpr);
+      fbAppendOpt(payload, 'fb_dtsg', cfg.fb_dtsg);
+      fbAppendOpt(payload, 'jazoest', cfg.jazoest);
+      fbAppendOpt(payload, 'lsd', cfg.lsd);
+      if (extra) Object.entries(extra).forEach(([k, v]) => { payload[k] = v; });
+      const params = new URLSearchParams();
+      Object.entries(payload).forEach(([k, v]) => { if (v !== undefined && v !== null) params.append(k, String(v)); });
+      const res = await fbGmXhr({
+        method: 'POST', url: 'https://business.facebook.com/api/graphql/',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'X-Fb-Friendly-Name': docName, 'X-Fb-Lsd': String(cfg.lsd || '') },
+        data: params.toString(), timeout: 15000
+      });
+      return JSON.parse(fbStripPrefix(String(res.responseText || '')));
+    } catch (e) { return null; }
+  }
+  async function fbFindGidViaBusiness(pageId, threadId, threadKey, cfg) {
+    try {
+      if (!cfg) return '';
+      await fbBizEnsureDocIds(pageId, cfg);
+      if (cfg.docAssigner && threadId) {
+        const r1 = await fbGidGraphQL(cfg, pageId, 'PagesManagerInboxAdminAssignerRootQuery', cfg.docAssigner, { pageID: String(pageId), commItemID: String(threadId) }, null);
+        const t1 = r1 && r1.data && r1.data.commItem && r1.data.commItem.target_id;
+        if (t1) return String(t1);
+        if (r1 && r1.errors && r1.errors[0] && r1.errors[0].message === 'Rate limit exceeded') { try { delete cfg.docAssigner; } catch (e) { /* ignore */ } }
+      }
+      if (cfg.docHeader && threadKey && cfg.cquick_token) {
+        const r2 = await fbGidGraphQL(cfg, pageId, 'PagesManagerInboxQueryUtilCommItemHeaderMercuryQuery', cfg.docHeader, { pageID: String(pageId), messageThreadID: String(threadKey) }, { cquick: 'jsc_c_d', cquick_token: cfg.cquick_token, ctarget: 'https%3A%2F%2Fwww.facebook.com', av: String(pageId) });
+        const t2 = r2 && r2.data && r2.data.page && r2.data.page.page_comm_item_for_message_thread && r2.data.page.page_comm_item_for_message_thread.target_id;
+        if (t2) return String(t2);
+        if (r2 && r2.errors && r2.errors[0] && r2.errors[0].message === 'Rate limit exceeded') { try { delete cfg.docHeader; } catch (e) { /* ignore */ } }
+      }
+    } catch (e) { /* ignore */ }
+    return '';
+  }
+  /* [v1.93.12.73] Đường bù THIẾU-GID gửi thẳng: dò gid qua Business (2 chiến lược trên) rồi gửi
+   * business-direct — toàn bộ trên làn business song song, không qua adapter tuần tự của SW.
+   * Chỉ text. Finder không ra / business từ chối rõ ràng / chưa có phiên ⇒ null, nơi gọi rơi
+   * xuống Ext thật như cũ. Timeout lúc gửi ⇒ maybe + giữ sendMark + kiểm chứng (chống trùng). */
+  async function tryFbBusinessThreadDirect(conv, text, ctx, pageId, threadId, full) {
+    try {
+      if (!text || !String(text).trim()) return null;
+      const threadKey = (full && (full.thread_key || full.threadKey)) || (conv && conv.threadKey) || (threadId ? 't_' + threadId : '');
+      const t0 = Date.now();
+      const res = await fbBusinessLane(async () => {
+        if (ctx && ctx.isBuRetry && (buDeadStreak[String(pageId)] || 0) >= BU_DEAD_STREAK_LIMIT) return { breakerSkip: true };
+        let cfg = null;
+        try { cfg = await fbBusinessCfg(String(pageId)); } catch (e) { cfg = null; }
+        if (!cfg || !cfg.fb_dtsg) return { sessionPre: true };
+        const foundGid = await fbFindGidViaBusiness(String(pageId), String(threadId || ''), String(threadKey || ''), cfg);
+        if (!foundGid) return { noGid: true };
+        try { if (typeof window.__botfakeSaveGid__ === 'function') window.__botfakeSaveGid__(conv.id, String(pageId), threadId, foundGid); } catch (e) { /* ignore */ }
+        try { if (window.__tempGlobalIdCache__ && conv.id) window.__tempGlobalIdCache__.set(conv.id, foundGid); } catch (e) { /* ignore */ }
+        return fbBusinessSend(String(pageId), foundGid, String(text || ''));
+      });
+      if (!res || res.breakerSkip || res.sessionPre || res.noGid) return null;
+      if (res.ok) {
+        sendDiag.fbBusinessOk = (sendDiag.fbBusinessOk || 0) + 1;
+        try { extSendCtl.lastOutcomeOk = true; noteExtSendOutcome('responded', null, null); } catch (e) { /* ignore */ }
+        return { ok: true, sent: true, sendBy: 'ext', fbBusiness: true, id: res.messageId || '' };
+      }
+      if (res.sent === 'maybe') {
+        try { extSendCtl.lastOutcomeOk = false; noteExtSendOutcome('timeout', null, null); } catch (e) { /* ignore */ }
+        try { scheduleExtTimeoutVerify(conv, text, null, t0); } catch (e) { /* ignore */ }
+        return { ok: false, sent: 'maybe', fbBusiness: true, error: res.error || 'FB-business không phản hồi — giữ dấu sendMark, không bắn thêm để tránh trùng' };
+      }
+      return null; // business từ chối dứt khoát ⇒ Ext thật phân xử như cũ
+    } catch (e) { return null; }
+  }
   async function fbMercurySend(pageId, gid, text, images) {
     try {
       pageId = String(pageId || ''); gid = String(gid || '');
@@ -6556,6 +6708,13 @@
     // theo làn chuẩn bị (log 14:44: bù Extension rỉ 2–3 ca/3s suốt nhiều phút). Phiên chết/rate-limit
     // vẫn rớt về Ext như cũ (sessionPre/sessionKind ⇒ null). Đường chính giữ điều kiện Ext chậm
     // để không bắn mercury ào ạt khi Extension đang khỏe.
+    /* [v1.93.12.73] Đường bù THIẾU-GID: dò gid qua Business rồi gửi thẳng (song song) — adapter
+     * tuần tự ~1 ca/s của SW là điểm nghẽn của lô 12k (đo 16:23: 9.469 ca xếp hàng Ext, hoàn tất
+     * đúng 10 ca/10s). Không ra gid / lỗi ⇒ rơi xuống payload Ext bên dưới như cũ. */
+    if (!state.stopRequested && !globalUserId && ctx && ctx.isBuRetry && !photo) {
+      const bizThreadRes = await tryFbBusinessThreadDirect(conv, text, ctx, pageId, threadId, full);
+      if (bizThreadRes) return bizThreadRes;
+    }
     if (!state.stopRequested && globalUserId && (extLooksSlow() || (ctx && ctx.isBuRetry))) {
       const fbRes3 = await tryFbMercurySubstitute(conv, text, photo, ctx, false);
       if (fbRes3 && fbRes3.mercuryRefused1545) {
@@ -6643,6 +6802,7 @@
           };
         }
         extSendStartedAt = Date.now();
+        try { conv.__extActuallyTried = true; } catch (e) { /* ignore */ } // [__TAG__] adapter.send sắp chạy thật — cờ này phân biệt 'ext đã bắn' với 'ext bị ghi tried oan' ở chuỗi bù
         // 🔥 [FIX-TỐC-ĐỘ] 35s→12s: Extension bình thường trả 0,8–3s. 35s chỉ làm kẹt worker khi Ext ì.
         // [v1.91.96] 12s→7s. Log 09:16 (312 chat): 30 ca "Ext quá hạn" ⇒ kiểm chứng lịch sử
         // sau đó chỉ 1 ca là tin ĐÃ đến nơi, 29 ca thật sự không đi. Tức 12 giây chờ gần như
@@ -11236,6 +11396,15 @@
           if (conv.__extFallback1545) noteExt1545Outcome('unknown'); // quá hạn: chưa phải bằng chứng
           trackStatus(conv.id, 'uncertain');
           logFailGrouped(name, 'bù không rõ kết quả — KHÔNG gửi thêm (chống trùng)', '⚠', conv.id);
+        } else if (r && ch === 'api' && r.code === 551 && !hasMoreAfterSocket && conv.type !== 'comment' && done.indexOf('ext') < 0 && !conv.__extActuallyTried && window.__ExtensionAdapter__ && typeof window.__ExtensionAdapter__.send === 'function') {
+          /* [v1.93.12.73] API #551 chưa phải bằng chứng khách chết khi Ext CHƯA TỪNG bắn thật (ca bị
+           * xếp đường API-only với tried=['socket','ext'] nói dối — đo 16:23: hàng trăm ca chốt
+           * "đã thử hết kênh" trong <1s dù Ext chưa bắn byte nào, trong khi Ext thật cứu mọi ca nó
+           * chạm tới). #551 là từ chối cửa sổ/địa chỉ của API ⇒ cho Ext bắn thật 1 lần trước khi chốt. */
+          if (conv.__extFallback1545) noteExt1545Outcome('blocked'); // [v1.93.12.73] API bị chặn tính 1 bằng chứng cho cầu dao ngân sách như nhánh dưới
+          if (window && typeof window.__botfakeTrackStatus__ === 'function') window.__botfakeTrackStatus__(conv.id, 'uncertain');
+          logFailGrouped(name, 'bù API không được: (#551) không có mặt — Ext chưa từng bắn thật ⇒ chuyển Extension 1 lần trước khi chốt (tin chưa đi nên không thể trùng)', '⏳', conv.id);
+          scheduleBuRetry(conv, text, photo, name, 'bù API (#551) không được — Ext chưa từng bắn', triedCh.concat([ch]).filter((c) => c !== 'ext'));
         } else if (r && (r.recipientUnavailable || (ch === 'api' && r.code === 551)) && !hasMoreAfterSocket) {
           /* [v1.93.12.24] sendViaApi không gắn recipientUnavailable — #551 từ API là bằng chứng khách chết dứt khoát, ghi sổ như Ext 1545041. */
           if (ch === 'api' && r.code === 551) { try { noteFbRejected(conv.id, 'API: (#551) Người này hiện không có mặt'); } catch (eNf24) { /* ignore */ } }
@@ -11253,7 +11422,8 @@
             + clip((r && r.error) || 'lỗi không rõ', 220) /* [v1.93.12.46] 90 cat ngang JSON blocked_… */ + ' — sang kênh kế nếu còn', '❌', conv.id);
           // CHUỖI BÙ: kênh kế CHƯA thử (mỗi kênh đúng 1 lần — không lặp kênh vừa thua)
           scheduleBuRetry(conv, text, photo, name,
-            'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được', triedCh.concat([ch]));
+            'bù ' + (ch === 'ext' ? 'Extension' : (ch === 'api' ? 'API' : 'Socket')) + ' không được',
+            triedCh.concat([ch]).filter((c) => c !== 'ext' || done.indexOf('ext') > -1 || conv.__extActuallyTried)); // [v1.93.12.73] chống chốt "đã thử hết kênh" oan: API #10 ngoài cửa sổ không phải bằng chứng khách chết, Ext chưa bắn thì vẫn còn lượt
         }
       }).catch((e) => {
         trackStatus(conv.id, 'fail');
