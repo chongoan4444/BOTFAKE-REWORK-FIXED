@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.46-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.47-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.46-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.47-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -584,9 +584,28 @@
   /* ============================ ACCESS TOKEN ============================ */
 
   // Chỉ lấy xác thực phiên của chính origin; không quét localStorage, DOM ảnh, hoặc chặn fetch/XHR.
+  /* [v1.93.12.47] API TOKEN NHẬP TAY — học chốt chặn của AutoRMKT (khi server bận đồng bộ thẻ
+   * Pancake thì khóa mềm rồi tự kiểm tra lại): ở đây người dùng tự quản lý token để đường API
+   * không đứt vì token phiên xoay vòng. getToken() ưu tiên token này (trừ pancake.vn cookie).
+   * Chỉ lưu localStorage của máy này; xóa bằng nút Xóa trong panel. */
+  const MANUAL_TOKEN_KEY = 'ssb_manual_api_token';
+  let _manualTokCache = null; // null = chưa đọc localStorage trong phiên này
+  function getManualApiToken() {
+    if (_manualTokCache === null) {
+      try { _manualTokCache = (localStorage.getItem(MANUAL_TOKEN_KEY) || '').trim(); } catch (e) { _manualTokCache = ''; }
+    }
+    return _manualTokCache || null;
+  }
+  function setManualApiToken(t) {
+    _manualTokCache = String(t || '').trim();
+    try { if (_manualTokCache) localStorage.setItem(MANUAL_TOKEN_KEY, _manualTokCache); else localStorage.removeItem(MANUAL_TOKEN_KEY); } catch (e) { /* ignore */ }
+  }
   function getToken() {
     if (!isPancakeHost() || location.protocol !== 'https:') return null;
     if (/(^|\.)pancake\.vn$/i.test(location.hostname)) return 'cookie_session';
+    const manualTok = getManualApiToken(); // [v1.93.12.47] token nhập tay ưu tiên hơn token phiên tự bắt
+    if (manualTok) return manualTok;
+
     try {
       const nd = document.getElementById('__NEXT_DATA__');
       const j = nd && JSON.parse(nd.textContent || '{}');
@@ -12982,6 +13001,13 @@
               <span class="hint">API chờ xác nhận</span>
             </div>
             <div class="row" style="align-items:center">
+            <div class="row" style="align-items:center">
+              <span class="hint">API token:</span>
+              <input type="password" id="ssb-api-token" placeholder="Dán access_token Pancake — trống = dùng phiên hiện tại" autocomplete="off" style="width:220px" title="Token nhập tay được ưu tiên hơn token phiên (trừ pancake.vn dùng cookie). Lấy từ DevTools → request /api/v1/... → access_token. Chỉ lưu trên máy này.">
+              <button class="b b-gray" id="ssb-api-token-save" title="Lưu token nhập tay + kiểm tra nhanh với API Pancake">Lưu</button>
+              <button class="b b-gray" id="ssb-api-token-clear" style="display:none" title="Xóa token nhập tay — quay về token phiên Pancake">Xóa</button>
+            </div>
+            <div class="row" style="align-items:center"><span class="hint" id="ssb-api-token-note"></span></div>
               <label class="hint" style="display:flex;align-items:center;gap:4px;cursor:pointer" title="Khi Alt/Ctrl nhấp chọn chuỗi: KHÔNG cho app tự cuộn danh sách về đầu mỗi lần đổi điểm cuối. Bỏ tick nếu thấy cần hành vi cũ.">
                 <input type="checkbox" id="ssb-noscroll" checked style="accent-color:#22c55e;margin:0"> Giữ nguyên vị trí danh sách khi chọn chuỗi
               </label>
@@ -13731,6 +13757,54 @@
       });
       if (gapEl) gapEl.addEventListener('change', () => {
         try { localStorage.setItem('ssb_wave_gap_w200_v1', String(gapEl.value)); } catch (e) { /* ignore */ }
+      });
+      // [v1.93.12.47] API TOKEN NHẬP TAY: lưu + kiểm tra nhanh (đường API dùng token này qua getToken())
+      const apiTokEl = root.getElementById('ssb-api-token');
+      const apiTokSave = root.getElementById('ssb-api-token-save');
+      const apiTokClear = root.getElementById('ssb-api-token-clear');
+      const apiTokNote = root.getElementById('ssb-api-token-note');
+      const refreshApiTokUI = () => {
+        const saved = getManualApiToken();
+        if (apiTokEl && document.activeElement !== apiTokEl) apiTokEl.value = saved || '';
+        if (apiTokClear) apiTokClear.style.display = saved ? '' : 'none';
+        if (apiTokNote) apiTokNote.textContent = saved
+          ? '🔑 Đang dùng token nhập tay (ưu tiên hơn token phiên). Token hết hạn thì dán token mới rồi Lưu.'
+          : 'Chưa nhập token tay — đang dùng token phiên Pancake (tự bắt từ trang).';
+      };
+      const cleanApiTokenInput = (raw) => {
+        let t = String(raw || '').trim().replace(/^["']|["']$/g, '');
+        const m = /access_token=([A-Za-z0-9._~=-]+)/.exec(t);
+        if (m) t = m[1];
+        else { const sp = t.split(/\s+/).filter(Boolean); if (sp.length) t = sp[sp.length - 1]; }
+        return t.replace(/&.*$/, '');
+      };
+      refreshApiTokUI();
+      if (apiTokSave) apiTokSave.addEventListener('click', async () => {
+        const t = cleanApiTokenInput(apiTokEl ? apiTokEl.value : '');
+        if (!t) { logLine('⚠ API token: ô trống — chưa lưu gì (muốn xóa hẳn thì bấm Xóa).'); refreshApiTokUI(); return; }
+        if (!/^[A-Za-z0-9._~=-]{10,}$/.test(t)) { logLine('⚠ API token: chuỗi không giống access_token (quá ngắn/ký tự lạ) — chưa lưu. Hãy dán đúng giá trị access_token từ DevTools.'); return; }
+        setManualApiToken(t);
+        if (apiTokEl) apiTokEl.value = t;
+        refreshApiTokUI();
+        logLine('🔑 Đã lưu API token nhập tay (' + t.slice(0, 6) + '…, ' + t.length + ' ký tự). Đang kiểm tra nhanh với API…');
+        try {
+          let pid = '';
+          try { pid = (typeof nativeListPageIdFromRoute === 'function' && nativeListPageIdFromRoute()) || (typeof pageIdFromLocation === 'function' && pageIdFromLocation()) || ''; } catch (e) { /* ignore */ }
+          if (!pid) { logLine('ℹ Chưa rõ page hiện tại — bỏ qua kiểm tra, token vẫn đã lưu và sẽ dùng từ lượt tới.'); return; }
+          const ctl = (typeof AbortController === 'function') ? new AbortController() : null;
+          const toTimer = ctl ? setTimeout(() => { try { ctl.abort(); } catch (e) { /* ignore */ } }, 10000) : null;
+          const res = await fetch(apiBase() + '/v1/pages/' + encodeURIComponent(pid) + '/conversations?access_token=' + encodeURIComponent(t) + '&cursor_mode=true&from_platform=web&mode=OR&tags=%22ALL%22&except_tags=%5B%5D', { credentials: 'include', signal: ctl ? ctl.signal : undefined });
+          if (toTimer) clearTimeout(toTimer);
+          logLine(res.ok
+            ? '✅ API token nhập tay hợp lệ (HTTP ' + res.status + ') — đường API dùng token này từ lượt tới.'
+            : '⚠ API token nhập tay bị API từ chối (HTTP ' + res.status + ') — kiểm tra lại token/tài khoản, hoặc bấm Xóa để về token phiên.');
+        } catch (e) { logLine('⚠ Chưa kiểm tra được API token (' + ((e && e.message) || e) + ') — token vẫn đã lưu, hãy thử lại sau.'); }
+      });
+      if (apiTokClear) apiTokClear.addEventListener('click', () => {
+        setManualApiToken('');
+        if (apiTokEl) apiTokEl.value = '';
+        refreshApiTokUI();
+        logLine('🔑 Đã xóa API token nhập tay — quay về token phiên Pancake hiện tại.');
       });
     }
     const applyMsgSourceModeUI = () => {
