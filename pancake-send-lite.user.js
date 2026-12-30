@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.55-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.56-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.55-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.56-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -6249,6 +6249,15 @@
       return dataUrl ? { dataUrl, type: blob.type || 'image/jpeg' } : null;
     } catch (e) { return null; }
   }
+  function extLooksSlow() {
+    try {
+      if (extSendCtl.timeoutStreak >= 2) return true;
+      if (extLatP90() > 8000) return true;
+      const lim = extSendLane.getLimit();
+      if (lim > 0 && extSendLane.activeCount() >= lim) return true;
+      return false;
+    } catch (e) { return false; }
+  }
   async function tryFbMercurySubstitute(conv, text, photo, ctx, ownLock) {
     try {
       if ((!text || !String(text).trim()) && !photo) return null; // [v1.93.12.54] chữ trống + không ảnh mới bỏ qua; có ảnh thì FB-mercury bắn tin-ảnh (kiểu AutoRMKT)
@@ -6272,7 +6281,8 @@
       try { r = await fbMercurySend(String(pageId), String(gid), String(text || ''), imagesArg); }
       catch (eB) { return null; }
       const lat = Date.now() - t0;
-      if (r && r.sessionPre) return null; // [v1.93.12.54] chưa bắn được qua FB-mercury (mất phiên/lỗi mạng lúc tải ảnh) ⇒ Ext xử lý như cũ
+      if (r && (r.sessionPre || r.sessionKind)) return null; // [v1.93.12.56] chưa bắn được qua FB-mercury
+      // (mất phiên/lỗi mạng/rate-limit — Facebook đã trả lời nên tin chắc chắn chưa đi) ⇒ Ext xử lý như cũ, không chốt chết chat
       if (r && r.ok) {
         sendDiag.fbMercuryOk = (sendDiag.fbMercuryOk || 0) + 1;
         try {
@@ -6282,7 +6292,7 @@
         return { ok: true, sent: true, sendBy: 'ext', fbMercury: true, id: r.messageId || '' };
       }
       if (r && r.definitive) {
-        const errTxt = 'FB-mercury: ' + (r.error || 'FB từ chối');
+        const errTxt = 'FB-mercury: ' + String(r.error || 'FB từ chối').replace(/^FB-mercury:\s*/, '');
         try {
           extSendCtl.lastOutcomeOk = false;
           noteExtSendOutcome('responded', null, lat);
@@ -6375,6 +6385,13 @@
         discoveryState: ctx.gidDiscoveryState || 'ext-responded-no-gid',
         error: 'Không tìm được global_id để gửi — bỏ qua Ext thread-only cho nhanh',
       };
+    }
+    // [v1.93.12.56] Ext CHẬM (p90 >8s / vừa timeout liên tiếp / làn Ext gửi kín chỗ) ⇒ FB-mercury
+    // bắn TRƯỚC thay vì xếp hàng Ext (log 14:31: Ext p90 132s trong khi mercury giao 128/130 ca).
+    // Chưa bắn được qua mercury (mất phiên/rate-limit) ⇒ tự rơi về Ext như cũ ở trên.
+    if (!state.stopRequested && globalUserId && extLooksSlow()) {
+      const fbRes3 = await tryFbMercurySubstitute(conv, text, photo, ctx, false);
+      if (fbRes3) return fbRes3;
     }
     const token = getToken();
     let files;
