@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.43-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.44-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.43-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.44-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -14318,6 +14318,32 @@
   const logAll = [];
   const LOG_ALL_MAX = 60000;
   function logAllReset() { logAll.length = 0; }
+  /* [v1.93.12.44] ĐO ĐƠ TRANG (tinh túy AutoRMKT armkt_diag_hub — nhịp 0,5 giây; tab đang hiện
+   * mà nhịp đến trễ ≥ 2 giây = main thread bị chặn). Chỉ ghi 1 dòng log kèm heap MB để truy
+   * nguyên nhân khựng lúc gửi/tải — KHÔNG đụng đường gửi. Tab ẩn bị trình duyệt bóp timer
+   * nên chỉ tính khi cả nhịp trước lẫn nhịp này tab đều đang hiện (đúng cách bản gốc). */
+  (function () {
+    try {
+      let _fzLast = Date.now();
+      let _fzVis = !(typeof document !== 'undefined' && document.hidden);
+      setInterval(() => {
+        const _now = Date.now();
+        const _gap = _now - _fzLast;
+        const _vis = !(typeof document !== 'undefined' && document.hidden);
+        try {
+          if (_gap >= 2000 && _gap <= 600000 && _vis && _fzVis) {
+            let _heap = -1;
+            try { _heap = (typeof performance !== 'undefined' && performance.memory) ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1; } catch (e) { /* ignore */ }
+            logLine('⚠ Trang đơ ~' + (Math.round((_gap - 500) / 100) / 10) + ' giây'
+              + (_heap > 0 ? ' · heap ~' + _heap + ' MB' : '')
+              + ((typeof state !== 'undefined' && state && state.sending) ? ' · đang gửi lượt' : ' · không chạy việc'));
+          }
+        } catch (e) { /* ignore */ }
+        _fzLast = _now;
+        _fzVis = _vis;
+      }, 500);
+    } catch (e) { /* ignore */ }
+  })();
 
   function redactSecrets(s) {
     return String(s ?? '').replace(/(access_token(?:=|%3D|["']?\s*:\s*["']?))[^&\s"'<>]+/gi, '$1[REDACTED]').replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED]');
