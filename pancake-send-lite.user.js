@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.38-safe-api-liveclip-fast-quota-realsim
+// @version      1.93.12.39-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -62,7 +62,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.38-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.39-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -3419,7 +3419,7 @@
       const nm = conv.name || conv.id;
       const certainFail = isCertainHttpNotSent(res.status, data, parsed);
       if (certainFail) {
-        sendDiag.apiRejected++;
+        sendDiag.apiRejected++; wallWinRecord(false);
         sendDiag.apiFallback++;
         releaseOutbound(conv.id); // tin chắc chưa đi → kênh khác được bắn (không sót)
         // "(#10)…ngoài khoảng thời gian…"/"(#551)" KHÔNG phải "mọi kênh đều thua": app vẫn fallback
@@ -3484,8 +3484,10 @@
           // phần còn lại của lượt (log 11873 tin: "API 8" — chỉ 8 tin đi API, 11865 tin dồn hết
           // sang Socket). Một ca lẻ không đủ chứng minh API của page bị chặn, nhất là khi (#10)
           // phần lớn do thiếu cờ ctx-7-days (đã có retry kèm cờ ngay phía trên).
-          // Nay chỉ học khi đã lặp ≥ 2 lần.
-          if (!batchSkipApi && streak >= 2) {
+          // Nay chỉ học khi đã lặp ≥ 12 lần liên tiếp (streak tự reset ở ca API thành công).
+          // [v1.93.12.39] Nâng 2→12: log 30/12 07:23 demote nổ sau đúng 2 ca #10 trong lúc Socket
+          // đang giao đỉnh 290/giây — mẫu 2 ca không đủ kết luận API chết cấp page.
+          if (!batchSkipApi && streak >= 12) {
             batchSkipApi = true;
             logLine('⛔ API bị chặn lặp (' + clip(msg, 80) + ') — các chat còn lại trong lô sẽ đi thẳng Socket/Ext');
           }
@@ -9304,6 +9306,20 @@
   function wallGuardDecision(st) {
     return !!(st && st.delivered === 0 && st.concluded >= 250 && st.sockRej >= 120 && st.apiRej >= 80);
   }
+  /* v1.93.12.39 CỬA SỔ TRƯỢT 100 kết luận dứt khoát gần nhất: 1 = giao ✅ (mọi kênh, qua markDelivered),
+   * 0 = FB chối dứt khoát (socket ACK rejected / API rejected). Ca ⚠ chưa xác nhận KHÔNG vào cửa sổ.
+   * Khách chết (recipientUnavailable) vẫn tính là "chối" vì ACK rejected không tách được ở
+   * recordSocketAckOutcome — vô hại nhờ điều kiện arm "lượt đã giao ≥100" ở wallGuardTripCheck
+   * (list toàn khách chết có giao=0 mãi nên không bao giờ arm). Ext chối dứt khoát không có bộ
+   * đếm riêng nên không đếm phía chối; giao qua Ext vẫn đếm ✅ qua markDelivered. */
+  const wallWin = { buf: [], sumOk: 0, WIN: 100 };
+  function wallWinReset() { wallWin.buf.length = 0; wallWin.sumOk = 0; }
+  function wallWinRecord(isOk) {
+    wallWin.buf.push(isOk ? 1 : 0);
+    if (isOk) wallWin.sumOk++;
+    if (wallWin.buf.length > wallWin.WIN) { if (wallWin.buf.shift()) wallWin.sumOk--; }
+  }
+  function wallWinIsCollapsed() { return wallWin.buf.length >= wallWin.WIN && wallWin.sumOk === 0; }
   function wallGuardTripCheck(totalChats) {
     try {
       if (wallGuard.triggered || state.stopRequested) return false;
@@ -9311,18 +9327,28 @@
         wallGuard.armRunSeq = runSeq;
         wallGuard.snapSockRej = sendDiag.socketAckRejected || 0;
         wallGuard.snapApiRej = sendDiag.apiRejected || 0;
+        wallWinReset(); // [v1.93.12.39] cửa sổ trượt chạy theo lượt
       }
-      if (!(totalChats >= 400)) return false;
       const dOk = (summaryCounters.okApi || 0) + (summaryCounters.okExt || 0) + (summaryCounters.okSocket || 0);
       const dSock = Math.max(0, (sendDiag.socketAckRejected || 0) - wallGuard.snapSockRej);
       const dApi = Math.max(0, (sendDiag.apiRejected || 0) - wallGuard.snapApiRej);
       const concluded = dOk + dSock + dApi;
-      if (!wallGuardDecision({ concluded, delivered: dOk, sockRej: dSock, apiRej: dApi })) return false;
+      /* v1.93.12.39 Guard CỬA SỔ TRƯỢT — học cơ chế "dừng đúng điểm sụp" của AutoRMKT:
+       * 100 kết luận dứt khoát gần nhất giao 0 ⇒ tường ĐÃ đóng giữa lượt. v1 (wallGuardDecision)
+       * chỉ bắt ca chết-từ-đầu (giao=0 toàn lượt) nên lượt 30/12 07:23 đã giao 1.340 rồi mới sụp
+       * ⇒ v1 không bao giờ nổ, đốt thêm ~3.200 lệnh vào tường. Guard này chỉ arm khi lượt đã
+       * giao ≥100 — list toàn khách chết (giao mãi 0) không bị hiểu nhầm là sụp-giữa-lượt. */
+      const winCollapsed = wallWinIsCollapsed() && dOk >= 100;
+      if (!winCollapsed && !(totalChats >= 400)) return false;
+      if (!winCollapsed && !wallGuardDecision({ concluded, delivered: dOk, sockRej: dSock, apiRej: dApi })) return false;
       wallGuard.triggered = true;
       wallGuard.atTrip = { concluded, delivered: dOk, sockRej: dSock, apiRej: dApi, total: totalChats };
-      logLine('🔴 TƯỜNG REJECT — Facebook đang chặn gửi toàn cục cho lượt này (socket từ chối ' + dSock
-        + ' · API từ chối ' + dApi + ' · giao thành công ' + dOk + ' sau ' + concluded + ' ca kết luận). '
-        + 'DỪNG nạp thêm chat mới để không đốt thêm lệnh vào tường — phần chat chưa gửi sẽ không bị tính lỗi. '
+      wallGuard.atTrip.cause = winCollapsed ? 'window' : 'full'; // [v1.93.12.39]
+      logLine((winCollapsed
+        ? '🔴 TƯỜNG GIỮA LƯỢT — 100 ca kết luận gần nhất giao 0 (socket từ chối ' + dSock + ' · API từ chối ' + dApi + '). '
+        : '🔴 TƯỜNG REJECT — Facebook đang chặn gửi toàn cục cho lượt này (socket từ chối ' + dSock
+        + ' · API từ chối ' + dApi + ' · giao thành công ' + dOk + ' sau ' + concluded + ' ca kết luận). ')
+        + 'Đã giao ' + dOk + '/' + concluded + ' ca kết luận từ đầu lượt. DỪNG nạp thêm chat mới để không đốt thêm lệnh vào tường — phần chat chưa gửi sẽ không bị tính lỗi (lượt sau gửi lại từ sổ SÓT botfake_missed_v1). '
         + 'Nghỉ một lúc rồi gửi lại.');
       state.stopRequested = true;
       try { fireStopSignal(); } catch (eFs) { /* ignore */ }
@@ -9442,7 +9468,7 @@
       const ms = Math.max(0, Number(elapsedMs) || 0);
       noteSocketPageLaneOutcome(pageId, kind, ms);
       if (kind === 'ok') sendDiag.socketAckOk++;
-      else if (kind === 'rejected') sendDiag.socketAckRejected++;
+      else if (kind === 'rejected') { sendDiag.socketAckRejected++; wallWinRecord(false); } // [v1.93.12.39] cửa sổ trượt: FB chối dứt khoát qua Socket
       else if (kind === 'noack') sendDiag.socketNoAck++;
       noteSockAckRecent(kind); // [v1.92.28] cửa sổ 200 ACK gần nhất (dùng cho ngân sách thử lại)
       // [v1.92.29] Ca 'noack' mang thời gian HẾT HẠN CHỜ (vd 5 263 ms), không phải ACK thật:
@@ -10141,6 +10167,7 @@
     if (ch === 'ext') summaryCounters.okExt++;
     else if (ch === 'socket') summaryCounters.okSocket++;
     else summaryCounters.okApi++;
+    wallWinRecord(true); // [v1.93.12.39] cửa sổ trượt: 1 ca giao ✅
     updateBatchSummaryUI();
   }
 
@@ -12110,6 +12137,7 @@
     wallGuard.snapSockRej = sendDiag.socketAckRejected || 0;
     wallGuard.snapApiRej = sendDiag.apiRejected || 0;
     wallGuard.atTrip = null;
+    wallWinReset(); // [v1.93.12.39] cửa sổ trượt chạy theo lượt
     summaryCounters.unconfirmed = 0;
     summaryCounters.missed = 0;
     batchStats.finalSettled = false; // [v1.93.12.8] cờ in CHỐT CUỐI của lượt này
