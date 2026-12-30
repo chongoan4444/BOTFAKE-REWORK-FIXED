@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.58-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.59-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.58-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.59-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -8635,7 +8635,7 @@
   }
 
   function pickBestDirectOrder(conv, pageId, ctx, baseSeq) {
-    const seq = (baseSeq || ['ext', 'socket', 'api']).slice();
+    let seq = (baseSeq || ['ext', 'socket', 'api']).slice();
     if (!conv || conv.type === 'comment') return seq;
     // [v1.91.89] Chế độ "toàn bộ qua Extension": Ext trước, API dự phòng, KHÔNG dùng Socket.
     if (forceExtMode) {
@@ -8657,6 +8657,18 @@
           : !!isRecordCtx7Days(fullRef);
         if (inWin) return ['api'].concat(seq.filter((x) => x !== 'api'));
       } catch (eAw) { /* ignore: giữ thứ tự cũ */ }
+    }
+    // [v1.93.12.59] Ngoài cửa sổ CHẮC CHẮN (idle >24h + không cờ ctx7): API vô vọng (#10-window) ⇒ cắt hẳn
+    // khỏi chuỗi bù, khỏi đốt quota + hàng đợi API cho tệp toàn khách cũ (log 14:38). Chỉ cắt khi chắc
+    // chắn vô vọng — idle chưa rõ / còn cờ ctx7 thì giữ API (đi cuối như cũ), khớp skipFutileApi đường chính.
+    if (seq.indexOf('api') > -1) {
+      try {
+        const fullRef2 = (ctx && ctx.full) || peekConv(conv) || conv;
+        const idleMs2 = getConvIdleMs(conv, fullRef2);
+        if (Number.isFinite(idleMs2) && idleMs2 > 86400000 && !isRecordCtx7Days(fullRef2)) {
+          seq = seq.filter((x) => x !== 'api');
+        }
+      } catch (eAo) { /* ignore: giữ API */ }
     }
     // [v1.91.86] Né Socket khi page chứng minh là gửi không tới.
     // [v1.92.40] Điều kiện đổi từ "ACK chết" (suy diễn) sang "bằng chứng giao hàng" (pageSocketUsable).
