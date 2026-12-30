@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.69-w200.127-nolock-quota-realsim-wallwin
+// @version      1.93.12.70-w200.127-nolock-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM — mô phỏng tiến trình gửi thật của Pancake (mở hội thoại, API/Extension/Socket đúng thứ tự app, fill_admin_name/update_global_id/sync_conversation, check_inbox/contents-touch).
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.69-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.70-W200.127-NOLOCK-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -4822,7 +4822,11 @@
     //     mạng bận thì khi xuống Làn 2 vẫn thử lại lấy được global_id!
     if (!ctx || !ctx.httpCtxTried) {
       try {
-        const cc = await ensureConvCtx(full || { id: key, pageId: pageId, threadId: threadId }, { force: true });
+        const _ccPromise = ensureConvCtx(full || { id: key, pageId: pageId, threadId: threadId }, { force: true });
+        /* [1.93.12.70] Đường BÙ không để HTTP GET /messages giữ chân phát lệnh: ensureConvCtx dùng timeout 10s x thử lại + việc phụ 6s — đo 19:53 hop-1 của chuỗi bù hoàn tất đúng +44,3s cho ~1.600 ca trong cửa sổ FB chặn. Bù chỉ chờ HTTP 2,5s rồi đi tiếp xuống đua WS/Ext; HTTP về muộn vẫn tự nạp cache qua entry.inflight nên không mất kết quả. Làn chính giữ nguyên chờ đầy đủ. */
+        const cc = (ctx && ctx.isBuRetry)
+          ? await Promise.race([_ccPromise, sleep(2500).then(() => null)])
+          : await _ccPromise;
         if (ctx && cc) {
           ctx.httpState = cc.httpState || '';
           ctx.httpError = cc.httpError || '';
@@ -7100,9 +7104,12 @@
         if (u) srcs.push(u.indexOf('http') === 0 ? u : ('https://business.facebook.com' + (u.charAt(0) === '/' ? u : '/' + u)));
       }
     } catch (e) { /* ignore */ }
+    /* [1.93.12.70] Trần thời gian cào JS ~20s: bản trước cào tối đa 64 file x timeout 15s ngay trong đường gửi — lô 19:53 cào chưa xong lúc xuất log (99s) nên bizfind không bao giờ có doc_id. Quá trần thì thôi (throttle 30 phút giữ nguyên), không giữ chân lane. */
+    const _docDeadline = Date.now() + 20000;
     for (let i = 0; i < srcs.length && !(cfg.docAssigner && cfg.docHeader); i += 8) {
+      if (Date.now() > _docDeadline) break;
       await Promise.all(srcs.slice(i, i + 8).map(async (u) => {
-        try { const r = await fbGmXhr({ method: 'GET', url: u, timeout: 15000 }); digAll(String(r.responseText || '')); } catch (e) { /* ignore */ }
+        try { const r = await fbGmXhr({ method: 'GET', url: u, timeout: 10000 }); digAll(String(r.responseText || '')); } catch (e) { /* ignore */ }
       }));
     }
     if (cfg.docAssigner || cfg.docHeader) {
@@ -7118,14 +7125,19 @@
   }
   async function fbBizEnsureDocIds(pageId, cfg) {
     if (!cfg || (cfg.docAssigner && cfg.docHeader)) return cfg;
+    /* [1.93.12.70] Dedupe in-flight như fbBusinessCfg: bản trước ca đến sau trong lúc ca đầu đang cào JS nhận cfg chưa có doc_id rồi trả '' lặng cho cả loạt — bizfind không bao giờ ra gid. Nay mọi ca chờ CÙNG một lần cào. */
+    if (cfg._docInflight) return cfg._docInflight;
     if (cfg._docTryAt && (Date.now() - cfg._docTryAt) < 30 * 60 * 1000) return cfg;
     cfg._docTryAt = Date.now();
-    try {
-      const url = 'https://business.facebook.com/latest/inbox/all?asset_id=' + encodeURIComponent(String(pageId)) + '&mailbox_id=' + encodeURIComponent(String(pageId)) + '&nav_ref=diode_page_inbox';
-      const res = await fbGmXhr({ method: 'GET', url: url, timeout: 15000 });
-      await fbBizLoadDocIds(cfg, String(res.responseText || ''));
-    } catch (e) { /* ignore */ }
-    return cfg;
+    cfg._docInflight = (async () => {
+      try {
+        const url = 'https://business.facebook.com/latest/inbox/all?asset_id=' + encodeURIComponent(String(pageId)) + '&mailbox_id=' + encodeURIComponent(String(pageId)) + '&nav_ref=diode_page_inbox';
+        const res = await fbGmXhr({ method: 'GET', url: url, timeout: 15000 });
+        await fbBizLoadDocIds(cfg, String(res.responseText || ''));
+      } catch (e) { /* ignore */ }
+      return cfg;
+    })();
+    try { return await cfg._docInflight; } finally { try { delete cfg._docInflight; } catch (e) { /* ignore */ } }
   }
   async function fbGidGraphQL(cfg, pageId, docName, docId, variables, extra) {
     try {
@@ -7200,8 +7212,11 @@
         let cfg = null;
         try { cfg = await fbBusinessCfg(String(pageId)); } catch (e) { cfg = null; }
         if (!cfg || !cfg.fb_dtsg) return { sessionPre: true };
+        /* [1.93.12.70] Đếm lượt dò / thấy gid qua Business: bản trước không in bộ đếm này ra tổng hợp nên không phân biệt được 'không chạy' với 'chạy mà trượt' (đo 16:34 + 19:53 đều 0 phiên hoàn tất). */
+        try { sendDiag.fbBizFindTry = (sendDiag.fbBizFindTry || 0) + 1; } catch (e) { /* ignore */ }
         const foundGid = await fbFindGidViaBusiness(String(pageId), String(threadId || ''), String(threadKey || ''), cfg);
         if (!foundGid) return { noGid: true };
+        try { sendDiag.fbBizFindFound = (sendDiag.fbBizFindFound || 0) + 1; } catch (e) { /* ignore */ }
         try { if (typeof window.__botfakeSaveGid__ === 'function') window.__botfakeSaveGid__(conv.id, String(pageId), threadId, foundGid); } catch (e) { /* ignore */ }
         try { if (window.__tempGlobalIdCache__ && conv.id) window.__tempGlobalIdCache__.set(conv.id, foundGid); } catch (e) { /* ignore */ }
         return fbBusinessSend(String(pageId), foundGid, String(text || ''));
@@ -7370,7 +7385,7 @@
             let rb = null;
             try {
               rb = await fbBusinessLane(async () => {
-                if (ctx && ctx.isBuRetry && (buDeadStreak[pageId] || 0) >= BU_DEAD_STREAK_LIMIT) return { breakerSkip: true };
+                /* [1.93.12.70] Bỏ breakerSkip theo buDeadStreak ở ĐÂY (bản .68/.69 có chặn): business-direct là phép dò bề mặt thay thế ngay sau khi www-mercury từ chối 1545041 — chặn nó theo chuỗi Ext-thật khiến nó không bao giờ POST khi cần nhất (đo 19:53: burst 1545041 đến đúng lúc streak đã >=20, 131 ca bị cắt ngay trong làn mercury). Từ chối rõ ràng ở business vẫn giữ marker bên dưới để nơi gọi chốt/rơi Ext như cũ; chi phí tối đa 1 POST/ca mercury-từ-chối, đánh đổi bằng chứng phân biệt từ chối theo endpoint (www) với từ chối theo trang. Cầu dao trong làn mercury và ở bizfind giữ nguyên. */
                 return fbBusinessSend(String(pageId), String(gid), String(text || ''));
               });
             } catch (eBiz) { rb = null; }
@@ -9414,6 +9429,7 @@
     return !busy();
   }
   const extPrepLane = makeLane(PREP_PARALLEL_EXT);
+  const buPrepLane = makeLane(PREP_PARALLEL_EXT); // [1.93.12.70] làn chuẩn bị RIÊNG cho chuỗi bù (actuallySendBu): trước đây dùng chung extPrepLane với chuẩn bị làn chính nên ca bù đói chỗ lúc wave flood — đo 19:53 hop-1 chờ ~44s. Tầng dưới vẫn bị chặn bởi ctxFetchLane/gidExtLane nên tổng tải HTTP/Ext không tăng vô tội vạ.
   /* [v1.93.12.64] Làn FB-mercury (6 đồng thời ~= trần kết nối h1.1 của trình duyệt tới
    * facebook.com): trước đây mọi lệnh mercury bắn song song không giới hạn phía bot,
    * trình duyệt tự xếp hàng ở tầng kết nối (~1 ca/s thoát) — cầu dao nhóm chết đặt ở
@@ -12530,6 +12546,9 @@
           + (sendDiag.fbMercuryOk
             ? ' | 🚀 FB-mercury kiểu AutoRMKT thay Ext quá tải: giao ' + sendDiag.fbMercuryOk + '/' + (sendDiag.fbMercuryTry || sendDiag.fbMercuryOk) + ' ca'
             : '')
+          + ((sendDiag.fbBusinessTry || sendDiag.fbBusinessOk || sendDiag.fbBizFindTry)
+            ? ' | 🧭 FB-business: giao ' + (sendDiag.fbBusinessOk || 0) + '/' + (sendDiag.fbBusinessTry || sendDiag.fbBusinessOk || 0) + ' ca · dò gid qua Business: thấy ' + (sendDiag.fbBizFindFound || 0) + '/' + (sendDiag.fbBizFindTry || 0) + ' ca'
+            : '')
           + (wallGuard.triggered
             ? ' | ⚠ TƯỜNG: phát hiện sau ~' + wallGuard.atTrip.concluded + ' ca kết luận (giao ' + wallGuard.atTrip.delivered + ' · socket từ chối ' + wallGuard.atTrip.sockRej + ' · API từ chối ' + wallGuard.atTrip.apiRej + ') — KHÔNG tự dừng lượt theo yêu cầu, vẫn gửi tiếp tới hết danh sách'
             : '')
@@ -13075,7 +13094,7 @@
       if (deliveredIds[conv.id]) return; // trong lúc chờ, tin đã đến nơi qua đường khác — thôi
       if (finalFailedIds[conv.id] || (uncertainIds[conv.id] && !buGated && !buFromUncertain)) return; // watchdog đã chốt ⚠/❌ trong lúc chờ bù — không bắn lần 2 (trừ ca cứu có bằng chứng)
       const buCtx = { gidForceFind: hadDirectFail, isBuRetry: true, apiRejected551: isApi551 };
-      const actuallySendBu = () => busEnqueue(async () => {
+      const actuallySendBu = () => buPrepLane(async () => { // [1.93.12.70] tách khỏi extPrepLane của làn chính (xem buPrepLane)
         // Kiểm tra LẠI ngay trước khi bắn: trong lúc xếp hàng chờ lane (có thể cả phút ở
         // lô lớn), ACK của lần đầu có thể đã về hoặc watchdog đã chốt — kiểm tra ở timer
         // là chưa đủ, cứ bắn là LẶP (đây là nguồn của đoàn "bù thành công" cuối log)
@@ -13183,7 +13202,8 @@
           if (conv.__extFallback1545) noteExt1545Outcome('blocked'); // [v1.93.12.69] API bị chặn tính 1 bằng chứng cho cầu dao ngân sách như nhánh dưới
           if (window && typeof window.__botfakeTrackStatus__ === 'function') window.__botfakeTrackStatus__(conv.id, 'uncertain');
           logFailGrouped(name, 'bù API không được: (#551) không có mặt — Ext chưa từng bắn thật ⇒ chuyển Extension 1 lần trước khi chốt (tin chưa đi nên không thể trùng)', '⏳', conv.id);
-          scheduleBuRetry(conv, text, photo, name, 'bù API (#551) không được — Ext chưa từng bắn', triedCh.concat([ch]).filter((c) => c !== 'ext'));
+          scheduleBuRetry(conv, text, photo, name, 'bù API (#551) không được — Ext chưa từng bắn', triedCh.concat([ch]).filter((c) => c !== 'ext'),
+            { ambiguous: false, fromUncertain: true, via: 'api', sentAt: Date.now() }); // [1.93.12.70] bản trước thiếu opts: dòng trên vừa set uncertainIds (trackStatus) nên cổng 'đã chốt trạng thái cuối' đóng ngay trong cùng ms — Ext chưa từng được bắn dù intent đã log (đo 19:53: 1.331 intent = 1.331 chốt ngay; 16:34: 122/122). fromUncertain:true đi qua cổng như mọi đường socket-settle khác; API #551 là bằng chứng chưa gửi nên không cần cổng chứng minh vắng mặt (ambiguous:false).
         } else if (r && (r.recipientUnavailable || (ch === 'api' && r.code === 551)) && !hasMoreAfterSocket) {
           /* [v1.93.12.24] sendViaApi không gắn recipientUnavailable — #551 từ API là bằng chứng khách chết dứt khoát, ghi sổ như Ext 1545041. */
           if (ch === 'api' && r.code === 551) { try { noteFbRejected(conv.id, 'API: (#551) Người này hiện không có mặt'); } catch (eNf24) { /* ignore */ } }
