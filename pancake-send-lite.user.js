@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         BOTFAKE LITE (Wave 200 · Tab + Clipboard)
 // @namespace    salescript
-// @version      1.93.12.62-safe-api-liveclip-fast-quota-realsim-wallwin
+// @version      1.93.12.63-safe-api-liveclip-fast-quota-realsim-wallwin
 // @description  BOTFAKE REAL-SIM (safe-API) — tiến trình gửi thật của Pancake: mở hội thoại, fill_admin_name/update_global_id trước fallback, hậu gửi Ext/Socket + check_inbox/contents-touch.
 // @author       SALESCRIPT
 // @match        https://pancake.vn/*
@@ -86,7 +86,7 @@
   /* ============================ HẰNG SỐ ============================ */
 
   const PANEL_ID = 'ssb-root';          // ssb = SaleScript Bulk — không đụng pk-*/adj-*/pancake-* của script khác
-  const APP_VERSION = '1.93.12.62-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
+  const APP_VERSION = '1.93.12.63-SAFE-API-LIVECLIP-FAST-QUOTA-REALSIM-WALLWIN'; // hiện ở tiêu đề panel — đối chiếu với @version trong header
   const STYLE_ID = 'ssb-style';
 
   const MAX_NAME_LIST = 12;             // số tên hiển thị khi xác nhận
@@ -3470,7 +3470,7 @@
         // "(#10)"; HAR có update_global_id chạy sau cả "(#551)"). → PHẢI bù qua kênh chưa thử.
         const win = isWindowClosedError(msg);
         if (win) windowBlocked++;
-        if (win) definitiveRejectIds[conv.id] = true; // [v1.93.12.3] khỏi chờ 14 s
+        if (win || /\(#551\)|không có mặt/i.test(String(msg))) definitiveRejectIds[conv.id] = true; // [v1.93.12.3] khỏi chờ 14 s; [v1.93.12.63] (#551) cũng từ chối dứt khoát — trước đây chỉ (#10-window) mới đặt cờ nên ca #551 vẫn giam 14s + 2 lượt đọc ở cổng chứng minh vắng mặt (log 15:10)
         // ===== (#10): thử lại ĐÚNG 1 LẦN KÈM CỜ trước khi kết luận =====
         // HAR: 24/24 request thiếu is_record_ctx_7_days bị (#10) e_subcode 2018300; 19/19 request
         // CÓ cờ thì success. Vì vậy nếu request vừa rồi thiếu cờ → bắn lại 1 lần kèm cờ.
@@ -10395,7 +10395,7 @@
   let bgWatchdogTimer = null;
   // ⚡ [FIX-5] Với bắn-nhả 192 slot, đuôi hàng đợi retry Socket/Ext có thể chờ >90s khi lô lớn.
   // 180s đủ dung sai — không chốt ⚠ oan khi lane còn việc thật.
-  const BG_SETTLE_DEADLINE_MS = 180000;
+  const BG_SETTLE_DEADLINE_MS = 45000; // [v1.93.12.63] từ 180s: hết các làn thì vẫn phải chờ đủ 180s mới chốt ⚠/kết thúc lượt — các vòng kiểm chứng nay xong trong ~15s, quá 45s chỉ còn ca treo thật
   function noteBgPending(conv, via) {
     if (!conv || !conv.id) return;
     /* [v1.92.45] ĐO ĐUÔI CHỜ XÁC NHẬN. Người dùng phàn nàn đúng chỗ này: "gửi list 100 con
